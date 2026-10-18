@@ -420,10 +420,10 @@ extension BackgroundVideoPlayer {
         if (info["protocol"] as? String)?.hasPrefix("m3u8") == true,
            let manifest = (info["manifest_url"] as? String).flatMap(URL.init(string:)),
            let multivariant = fetchText(manifest) {
-            if multivariant.contains("#EXT-X-MEDIA:TYPE=AUDIO") {
+            if PlaylistLoader.bestVariantHasAudioGroup(multivariant, maxFps: maxFps) {
                 stream.playlist = PlaylistLoader.narrow(multivariant, maxFps: maxFps)
             } else if let variant = PlaylistLoader.bestVariantURL(multivariant, relativeTo: manifest, maxFps: maxFps) {
-                // The variants carry their own audio, and `url` is not this
+                // Muxed variants carry their own audio, and `url` is not this
                 // variant's playlist: YouTube answers 403 to it.
                 stream.url = variant
             }
@@ -498,6 +498,19 @@ final class PlaylistLoader: NSObject, AVAssetResourceLoaderDelegate {
             best = Variant(height: height, bandwidth: bandwidth, index: index, audio: mapAttributes["AUDIO"])
         }
         return best
+    }
+
+    /// Whether the best variant takes its audio from an `#EXT-X-MEDIA` group,
+    /// which then has to be kept with it. Parsed rather than searched for:
+    /// YouTube puts `URI` before `TYPE=AUDIO` in those lines.
+    static func bestVariantHasAudioGroup(_ multivariant: String, maxFps: Int) -> Bool {
+        let lines = multivariant.components(separatedBy: .newlines)
+        guard let audio = bestVariant(in: lines, maxFps: maxFps)?.audio else { return false }
+        return lines.contains { line in
+            guard line.hasPrefix("#EXT-X-MEDIA:") else { return false }
+            let mapAttributes = attributes(of: line)
+            return mapAttributes["TYPE"] == "AUDIO" && mapAttributes["GROUP-ID"] == audio
+        }
     }
 
     /// The playlist of the best variant, to play on its own. For muxed
