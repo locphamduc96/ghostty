@@ -150,11 +150,14 @@ struct BackgroundVideoControlsViewTests {
         controls.mouseEntered(with: try event(.mouseEntered, in: window))
         #expect(controls.isBarVisible)
 
-        // The bar is centered, 8 points above the bottom, 560 wide, 32 tall.
+        // The bar is 12 points from the right edge, 8 points above the bottom,
+        // 560 wide, 32 tall.
+        #expect(controls.hitTest(CGPoint(x: 780, y: 24)) != nil)
         #expect(controls.hitTest(CGPoint(x: 400, y: 24)) != nil)
         #expect(controls.hitTest(CGPoint(x: 400, y: 4)) == nil)
         #expect(controls.hitTest(CGPoint(x: 400, y: 50)) == nil)
-        #expect(controls.hitTest(CGPoint(x: 100, y: 24)) == nil)
+        // Inside a centered bar, but left of this one.
+        #expect(controls.hitTest(CGPoint(x: 150, y: 24)) == nil)
         #expect(controls.hitTest(CGPoint(x: 400, y: 300)) == nil)
     }
 

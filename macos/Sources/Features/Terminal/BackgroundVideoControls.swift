@@ -146,7 +146,9 @@ final class BackgroundVideoControlsView: NSView {
         super.layout()
         let width = Self.barWidth(forContainerWidth: bounds.width)
         hostingView.frame = CGRect(
-            x: ((bounds.width - width) / 2).rounded(),
+            // At the right, so it leaves the start of the last lines, where
+            // Claude Code and shells print their status, readable.
+            x: (bounds.width - width - Self.barSideMargin).rounded(),
             y: Self.barBottomInset,
             width: width,
             height: Self.barHeight)

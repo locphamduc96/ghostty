@@ -68,7 +68,7 @@ once the video is turned off.
 
 You do not need the panel to pause, jump around or change the volume. Move the
 mouse to the bottom edge of a window, within about 56 points of it, and a bar
-fades in at the bottom center. It goes away 1.5 seconds after the mouse leaves
+fades in at the bottom right. It goes away 1.5 seconds after the mouse leaves
 that area, but not while the mouse is over the bar or you are holding one of
 its sliders. From left to right it has:
 
