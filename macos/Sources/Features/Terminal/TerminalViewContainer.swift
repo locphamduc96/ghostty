@@ -13,6 +13,9 @@ class TerminalViewContainer: NSView {
     /// Video behind the terminal and glass, see `background-video`.
     private var backgroundVideoView: BackgroundVideoView?
 
+    /// Bar and progress line above the terminal, see `background-video-controls`.
+    private var backgroundVideoControlsView: BackgroundVideoControlsView?
+
     var windowThemeFrameView: NSView? {
         window?.contentView?.superview
     }
@@ -100,6 +103,15 @@ class TerminalViewContainer: NSView {
 
 extension TerminalViewContainer {
     private func updateBackgroundVideo(_ config: Ghostty.Config, tintColor: NSColor) {
+        // The panel's model is shared with the control bar and writes all of
+        // its values on every save, so it has to follow config reloads, not only
+        // load when the bar appears. Idempotent, so once per window is fine.
+        // Deferred because this can run while SwiftUI is updating a view, and
+        // the model is published to views.
+        DispatchQueue.main.async {
+            BackgroundVideoPanel.shared.loadModelIfIdle(from: config)
+        }
+
         // Before the source, so a new source resolves once at the right frame rate.
         BackgroundVideoPlayer.shared.setMaxFps(config.backgroundVideoMaxFps)
         BackgroundVideoPlayer.shared.setSource(config.backgroundVideo)
@@ -110,6 +122,7 @@ extension TerminalViewContainer {
         guard config.backgroundVideo != nil else {
             backgroundVideoView?.removeFromSuperview()
             backgroundVideoView = nil
+            removeBackgroundVideoControlsView()
             return
         }
 
@@ -117,6 +130,12 @@ extension TerminalViewContainer {
         videoView.blurRadius = CGFloat(config.backgroundVideoBlur)
         videoView.tintColor = tintColor.withAlphaComponent(1)
         videoView.tintOpacity = CGFloat(config.backgroundVideoOpacity)
+
+        if config.backgroundVideoControls {
+            if backgroundVideoControlsView == nil { addBackgroundVideoControlsView() }
+        } else {
+            removeBackgroundVideoControlsView()
+        }
     }
 
     private func addBackgroundVideoView() -> BackgroundVideoView {
@@ -131,6 +150,26 @@ extension TerminalViewContainer {
         ])
         backgroundVideoView = videoView
         return videoView
+    }
+
+    /// Goes on top of everything, so the bar can be clicked. It takes no mouse
+    /// events outside of the bar, see `BackgroundVideoControlsView.hitTest`.
+    private func addBackgroundVideoControlsView() {
+        let controlsView = BackgroundVideoControlsView()
+        controlsView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(controlsView)
+        NSLayoutConstraint.activate([
+            controlsView.topAnchor.constraint(equalTo: topAnchor),
+            controlsView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            controlsView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            controlsView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        backgroundVideoControlsView = controlsView
+    }
+
+    private func removeBackgroundVideoControlsView() {
+        backgroundVideoControlsView?.removeFromSuperview()
+        backgroundVideoControlsView = nil
     }
 }
 

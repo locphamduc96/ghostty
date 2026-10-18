@@ -18,6 +18,7 @@ enum BackgroundVideoSettings {
         var maxFps: Int
         var cellOpacity: Double
         var cellRounded: Bool
+        var showControls: Bool
     }
 
     static var configURL: URL {
@@ -46,6 +47,7 @@ enum BackgroundVideoSettings {
             background-video-max-fps = \(values.maxFps)
             background-video-cell-opacity = \(String(format: "%.2f", values.cellOpacity))
             background-video-cell-rounded = \(values.cellRounded)
+            background-video-controls = \(values.showControls)
 
             """
         try FileManager.default.createDirectory(
@@ -60,7 +62,9 @@ enum BackgroundVideoSettings {
 final class BackgroundVideoPanel: NSObject, NSMenuItemValidation {
     static let shared = BackgroundVideoPanel()
 
-    private let model = BackgroundVideoPanelModel()
+    /// Shared with the control bar in the windows, so a volume change made
+    /// there is saved and shown here.
+    let model = BackgroundVideoPanelModel()
     private var panel: NSPanel?
 
     static func installMenuItem(in menu: NSMenu?) {
@@ -98,10 +102,29 @@ final class BackgroundVideoPanel: NSObject, NSMenuItemValidation {
     }
 
     @objc func show(_ sender: Any?) {
-        if panel?.isVisible != true, let config = (NSApp.delegate as? AppDelegate)?.ghostty.config {
-            model.reset(from: config)
-        }
+        loadModelIfIdle()
         reveal()
+    }
+
+    /// Fills the model from `config`, or the app's current config, unless the
+    /// panel is open and showing values of its own, or one of them is still
+    /// waiting to be saved, or the volume slider of a control bar is held.
+    ///
+    /// Anything other than the panel that changes the model must call this
+    /// first, and the model must follow every config change. The model only
+    /// has its defaults until it is loaded, and every save writes all of its
+    /// values, so a volume change from the control bar would otherwise
+    /// overwrite the dim, blur and the rest of the user's settings with those
+    /// defaults, or with the values from before a reload.
+    ///
+    /// A pending save is not enough to skip a load during a drag: the save
+    /// goes out 0.3 s after the last step, and the reload it causes arrives
+    /// while the thumb may still be held, which would reset the slider under
+    /// the pointer. Hence the explicit `isVolumeSliderHeld`.
+    func loadModelIfIdle(from config: Ghostty.Config? = nil) {
+        guard panel?.isVisible != true, !model.hasPendingSave, !model.isVolumeSliderHeld,
+              let config = config ?? (NSApp.delegate as? AppDelegate)?.ghostty.config else { return }
+        model.reset(from: config)
     }
 
     /// Brings the panel forward without reloading its values, e.g. to show
@@ -162,10 +185,26 @@ final class BackgroundVideoPanelModel: ObservableObject {
         didSet { tuningDidChange() }
     }
 
+    /// The control bar at the bottom of each window.
+    @Published var showControls = true {
+        didSet { tuningDidChange() }
+    }
+
+    /// The last volume above zero, so the speaker button in the control bar
+    /// can bring it back after muting. Not published: nothing displays it.
+    var rememberedVolume = 0.0
+
     /// The saved video, as opposed to `link`, which may still be being typed.
     private var source: String?
     private var pendingSave: DispatchWorkItem?
     private var isResetting = false
+
+    /// A change is waiting for its delayed save, so the model is newer than
+    /// the config.
+    var hasPendingSave: Bool { pendingSave != nil }
+
+    /// The volume slider of a control bar is being dragged.
+    var isVolumeSliderHeld = false
 
     /// Writing the config and reloading it for every slider tick would be
     /// wasteful, so sliders preview live and save once they settle.
@@ -183,6 +222,7 @@ final class BackgroundVideoPanelModel: ObservableObject {
         maxFps = config.backgroundVideoMaxFps <= 30 ? 30 : 60
         cellOpacity = config.backgroundVideoCellOpacity
         cellRounded = config.backgroundVideoCellRounded
+        showControls = config.backgroundVideoControls
         error = nil
     }
 
@@ -248,7 +288,8 @@ final class BackgroundVideoPanelModel: ObservableObject {
                 playInBackground: playInBackground,
                 maxFps: maxFps,
                 cellOpacity: cellOpacity,
-                cellRounded: cellRounded))
+                cellRounded: cellRounded,
+                showControls: showControls))
         } catch {
             self.error = "Could not save \(BackgroundVideoSettings.configURL.path): \(error.localizedDescription)"
             return
@@ -323,6 +364,9 @@ struct BackgroundVideoPanelView: View {
             Toggle("Round and outline boxes", isOn: $model.cellRounded)
                 .help("Round the corners of blocks of cells that share a background color and outline them.")
 
+            Toggle("Show controls at the bottom", isOn: $model.showControls)
+                .help("Show pause, progress and volume at the bottom of each window while the mouse is near its bottom edge, and a thin progress line otherwise.")
+
             Divider()
 
             HStack {
@@ -367,6 +411,10 @@ struct BackgroundVideoPanelView: View {
 struct BackgroundVideoProgressRow: View {
     @ObservedObject var progress: BackgroundVideoProgress
 
+    /// Told when a drag of the slider starts and ends, for the control bar,
+    /// which stays up while the slider is held.
+    var onEditingChanged: ((Bool) -> Void)?
+
     /// Where the thumb is while it is being dragged. The video is seeked once,
     /// on release, not for every step of the drag.
     @State private var scrubValue: Double?
@@ -389,6 +437,7 @@ struct BackgroundVideoProgressRow: View {
                         set: { scrubValue = $0 }),
                     in: 0...duration
                 ) { isEditing in
+                    onEditingChanged?(isEditing)
                     guard !isEditing, let scrubValue else { return }
                     BackgroundVideoPlayer.shared.seek(to: scrubValue)
                     self.scrubValue = nil

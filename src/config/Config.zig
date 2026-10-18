@@ -753,6 +753,18 @@ foreground: Color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF },
 /// Volume of `background-video`, from `0` (muted, the default) to `1`.
 @"background-video-volume": f64 = 0,
 
+/// Show a control bar at the bottom of each window while the mouse is near
+/// its bottom edge, to control `background-video` without opening View >
+/// Background Video…. It has a pause button, the progress with a slider to
+/// jump around, the volume, and a button for the panel. While the bar is
+/// hidden it takes no mouse events, and a thin line along the bottom edge
+/// shows how far the video has played.
+///
+/// Set this to `false` to show neither the bar nor the line.
+///
+/// This only applies on macOS.
+@"background-video-controls": bool = true,
+
 /// Opacity of cells that have an explicit background color while
 /// `background-video` is set, from `0` (invisible) to `1` (fully opaque).
 ///

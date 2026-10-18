@@ -40,6 +40,7 @@ H.264 only: AVFoundation cannot play YouTube's VP9/WebM streams.
 | **Boxes** | Opacity of the cells programs paint with a background color, see [Boxes](#boxes). |
 | **Keep playing in background** | Do not pause while the windows are covered or minimized. |
 | **Round and outline boxes** | Round the corners of those boxes and draw a thin outline around them. |
+| **Show controls at the bottom** | Show the control bar and the progress line in the windows, see [Controls in the window](#controls-in-the-window). |
 | **YouTube account** | **Sign In…** / **Sign Out**, see [YouTube notes](#youtube-notes). |
 
 Dim, Blur and Volume apply live, Boxes and its toggle once the slider
@@ -58,9 +59,42 @@ seconds.
 | `background-video-max-fps` | `60` | Highest frame rate for sources that offer several. |
 | `background-video-cell-opacity` | `0.5` | Opacity of cells with an explicit background color, `0` to `1`. |
 | `background-video-cell-rounded` | `true` | Round and outline blocks of cells that share a background color. |
+| `background-video-controls` | `true` | Show the control bar and the progress line in the windows. |
 
 While a video is set, `background-opacity` does not apply; it applies again
 once the video is turned off.
+
+## Controls in the window
+
+You do not need the panel to pause, jump around or change the volume. Move the
+mouse to the bottom edge of a window, within about 56 points of it, and a bar
+fades in at the bottom center. It goes away 1.5 seconds after the mouse leaves
+that area, but not while the mouse is over the bar or you are holding one of
+its sliders. From left to right it has:
+
+- A pause / play button, the same manual pause as in the panel.
+- The progress: elapsed time, a slider and the length. Drag the slider to jump;
+  the video seeks when you let go. Live streams show `Live` instead.
+- A speaker button that mutes, and brings the volume back when clicked again.
+  It remembers the last volume you had, or goes to half when there was none.
+  Next to it is the volume slider.
+- A button that opens the panel.
+
+Volume changes made here are saved like those made in the panel, which shows
+them too.
+
+While the bar is hidden, a 2-pixel line along the very bottom edge shows how
+far the video has played: brighter for the played part, fainter for the rest.
+Live streams and videos that have not loaded yet have no line.
+
+The hidden bar never takes mouse events: they all go to the terminal. While the
+bar is shown, only the bar itself takes the mouse and the rest of the window
+still goes to the terminal. The terminal under the bar is not told to ignore
+the pointer though: while the bar is up, programs with mouse reporting may still
+see the pointer move under it.
+
+Turn **Show controls at the bottom** off, or set `background-video-controls =
+false`, to have neither the bar nor the line.
 
 ## Boxes
 
@@ -152,5 +186,7 @@ an official update does not replace it.
 - `macos/Sources/Features/Terminal/BackgroundVideo.swift`: player, `yt-dlp`, HLS.
 - `macos/Sources/Features/Terminal/BackgroundVideoPanel.swift`: the panel and
   `background-video.conf`.
+- `macos/Sources/Features/Terminal/BackgroundVideoControls.swift`: the control
+  bar and the progress line in the windows.
 - `macos/Sources/Features/Terminal/BackgroundVideoLogin.swift`: YouTube sign-in.
 - `src/config/Config.zig`: the `background-video-*` keys.
