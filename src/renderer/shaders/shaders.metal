@@ -449,17 +449,61 @@ fragment float4 bg_image_fragment(
 //-------------------------------------------------------------------
 #pragma mark - Cell BG Shader
 
-// Whether the cell at `pos` is in the same block of cell backgrounds as a
-// cell with the color `color`: it's inside the grid and its color is
-// exactly the same.
-bool same_bg_block(
+// The color of the cell at `pos`, or no color if it is outside the grid.
+uchar4 cell_bg_at(
   constant uchar4 *cells,
   int2 grid_size,
-  int2 pos,
-  uchar4 color
+  int2 pos
 ) {
-  if (any(pos < 0) || any(pos >= grid_size)) return false;
-  return all(cells[pos.y * grid_size.x + pos.x] == color);
+  if (any(pos < 0) || any(pos >= grid_size)) return uchar4(0);
+  return cells[pos.y * grid_size.x + pos.x];
+}
+
+// The signed distance from a point to a rectangle with rounded corners
+// (negative inside), where `q` is the distance of the point from the
+// center of the rectangle along each axis minus the half size of the
+// rectangle without its rounded corners, and `r` is the corner radius.
+float round_box_sdf(float2 q, float r) {
+  return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// The signed distance from a fragment to the shape of the block of cells with
+// the color `owner`, which is the nearest of the grown rects of its cells
+// among E (the cell of the fragment), H, V and D (see `cell_bg_fragment`),
+// where `e` is the distance of the fragment to the corner they share, `m`
+// the margin the rects grow by, and `r` the corner radius.
+//
+// Only the corners of the rects that face the fragment can be near it, and a
+// corner is rounded only if it is an outer corner of the block, which is when
+// both the cells next to it are not in the block. Those are H and V for the
+// corner of E (and of D) that faces the fragment, and E and D for the corner
+// of H (and of V). Concave corners of the block have no rounded rect corner
+// there.
+float block_sdf(
+  uchar4 owner,
+  uchar4 color_e,
+  uchar4 color_h,
+  uchar4 color_v,
+  uchar4 color_d,
+  float2 e,
+  float2 m,
+  float r
+) {
+  bool in_e = all(color_e == owner);
+  bool in_h = all(color_h == owner);
+  bool in_v = all(color_v == owner);
+  bool in_d = all(color_d == owner);
+  float r_ed = (in_h || in_v) ? 0.0 : r;
+  float r_hv = (in_e || in_d) ? 0.0 : r;
+  float2 a_ed = float2(r_ed) - m;
+  float2 a_hv = float2(r_hv) - m;
+
+  float s = 1e9;
+  if (in_e) s = min(s, round_box_sdf(a_ed - e, r_ed));
+  if (in_h) s = min(s, round_box_sdf(float2(a_hv.x + e.x, a_hv.y - e.y), r_hv));
+  if (in_v) s = min(s, round_box_sdf(float2(a_hv.x - e.x, a_hv.y + e.y), r_hv));
+  if (in_d) s = min(s, round_box_sdf(a_ed + e, r_ed));
+  return s;
 }
 
 fragment float4 cell_bg_fragment(
@@ -467,23 +511,32 @@ fragment float4 cell_bg_fragment(
   constant Uniforms& uniforms [[buffer(1)]],
   constant uchar4 *cells [[buffer(2)]]
 ) {
-  int2 grid_pos = int2(floor((in.position.xy - uniforms.grid_padding.wx) / uniforms.cell_size));
-  int2 frag_cell = grid_pos;
+  float2 cell_size = uniforms.cell_size;
+  int2 grid_size = int2(uniforms.grid_size);
+  int2 cell_pos = int2(floor((in.position.xy - uniforms.grid_padding.wx) / cell_size));
+  int2 grid_pos = cell_pos;
 
   float4 bg = float4(0.0);
+
+  // Whether the fragment is in padding that shows no cell colors, and
+  // whether it is in padding that extends the edge colors.
+  bool in_padding = false;
+  bool extended = false;
 
   // Clamp x position, extends edge bg colors in to padding on sides.
   if (grid_pos.x < 0) {
     if (uniforms.padding_extend & EXTEND_LEFT) {
       grid_pos.x = 0;
+      extended = true;
     } else {
-      return bg;
+      in_padding = true;
     }
   } else if (grid_pos.x > uniforms.grid_size.x - 1) {
     if (uniforms.padding_extend & EXTEND_RIGHT) {
       grid_pos.x = uniforms.grid_size.x - 1;
+      extended = true;
     } else {
-      return bg;
+      in_padding = true;
     }
   }
 
@@ -491,19 +544,36 @@ fragment float4 cell_bg_fragment(
   if (grid_pos.y < 0) {
     if (uniforms.padding_extend & EXTEND_UP) {
       grid_pos.y = 0;
+      extended = true;
     } else {
-      return bg;
+      in_padding = true;
     }
   } else if (grid_pos.y > uniforms.grid_size.y - 1) {
     if (uniforms.padding_extend & EXTEND_DOWN) {
       grid_pos.y = uniforms.grid_size.y - 1;
+      extended = true;
     } else {
-      return bg;
+      in_padding = true;
     }
   }
 
+  // Padding has no bg, except the margin that a block of cells next to it
+  // grows in to, which reaches at most one cell in.
+  if (
+    in_padding && (
+      !uniforms.round_cell_bgs ||
+      extended ||
+      any(cell_pos < -1) ||
+      any(cell_pos > grid_size)
+    )
+  ) {
+    return bg;
+  }
+
   // Load the color for the cell.
-  uchar4 cell_color = cells[grid_pos.y * uniforms.grid_size.x + grid_pos.x];
+  uchar4 cell_color = in_padding
+    ? uchar4(0)
+    : cells[grid_pos.y * grid_size.x + grid_pos.x];
 
   // Convert the color.
   //
@@ -518,24 +588,36 @@ fragment float4 cell_bg_fragment(
     uniforms.use_linear_blending
   );
 
-  // Only cells with a bg inside the grid are rounded and outlined (not the
-  // padding we extended in to), so return the plain color for the others.
-  if (!uniforms.round_cell_bgs || cell_color.a == 0 || any(frag_cell != grid_pos)) {
-    return color;
-  }
+  // Return the plain color unless the cells are drawn as cards over a
+  // background video, and not for padding that extends the edge colors.
+  //
+  // A fully opaque cell is a selected, search or reversed one, since the
+  // renderer keeps the alpha of the others below 255. It stays a plain
+  // square and is left out of everything below: it grows no margin in to
+  // its neighbors, is never the owner of one, and is in no block.
+  if (!uniforms.round_cell_bgs || extended || cell_color.a == 255) return color;
 
-  // Rounds the outer corners of a block of cells and outlines it, so
-  // painted boxes look like cards over a background video. A block is the
-  // cells with exactly the same color, so a neighbor belongs to it when it
-  // is inside the grid and has the same color. A fragment only depends on the
-  // neighbors on the side of the cell it's closest to: the horizontal,
-  // the vertical and the diagonal one.
-  float2 cell_size = uniforms.cell_size;
+  // A block of cells is the cells with exactly the same color. It is drawn
+  // as its cells' rects grown by `m` on every side, so it reaches in to the
+  // neighboring cells without a bg and in to the padding, but never covers a
+  // cell with a bg of its own. Its outer corners are rounded with radius `r`
+  // and its edge is outlined with a line `b` wide.
+  //
+  // Below, E is the cell of the fragment, H and V are its horizontal and
+  // vertical neighbor on the side of the cell's nearest corner, D is the
+  // neighbor diagonal to it, and `e` is the distance to that corner. Since
+  // `m` is less than half a cell, only these four cells can reach the
+  // fragment.
   float r = min(cell_size.y / 3.0, cell_size.x / 2.0);
   float b = max(1.0, round(cell_size.y / 20.0));
+  float2 m = clamp(
+    round(cell_size * float2(0.4, 0.12)),
+    float2(0.0),
+    ceil(cell_size * 0.5) - 1.0
+  );
 
   // The position in the cell in pixels. Y grows downward.
-  float2 p = in.position.xy - uniforms.grid_padding.wx - float2(grid_pos) * cell_size;
+  float2 p = in.position.xy - uniforms.grid_padding.wx - float2(cell_pos) * cell_size;
 
   // The direction of the closest horizontal and vertical neighbor, and
   // the distance to the closest vertical and horizontal edge of the cell.
@@ -543,52 +625,85 @@ fragment float4 cell_bg_fragment(
   int2 dir = select(int2(1), int2(-1), near_start);
   float2 e = select(cell_size - p, p, near_start);
 
-  // Fragments away from every edge and corner are not changed.
-  if (all(e >= max(r, b))) return color;
-
-  int2 grid_size = int2(uniforms.grid_size);
-  bool same_h = same_bg_block(cells, grid_size, grid_pos + int2(dir.x, 0), cell_color);
-  bool same_v = same_bg_block(cells, grid_size, grid_pos + int2(0, dir.y), cell_color);
-
-  float coverage = 1.0;
-  float outline;
-  if (!same_h && !same_v && all(e < r)) {
-    // Convex corner: the fill is cut by an arc around a center that is
-    // `r` in from both edges, and the outline follows that arc.
-    float d = length(e - r);
-    coverage = saturate(r - d + 0.5);
-    outline = smoothstep(r - b - 0.5, r - b + 0.5, d);
-  } else {
-    // Straight edges get an outline when the neighbor across them is not
-    // in the block. A concave corner stays square, with its outline notch
-    // filled.
-    float edge_h = saturate(b - e.x + 0.5);
-    float edge_v = saturate(b - e.y + 0.5);
-    outline = max(same_h ? 0.0 : edge_h, same_v ? 0.0 : edge_v);
-
-    // Only a concave corner needs the diagonal neighbor.
-    if (same_h && same_v && min(edge_h, edge_v) > 0.0) {
-      bool same_d = same_bg_block(cells, grid_size, grid_pos + dir, cell_color);
-      if (!same_d) outline = min(edge_h, edge_v);
-    }
+  if (cell_color.a > 0) {
+    // A cell with a bg is only changed where its grown rect, rounded at the
+    // worst, is within `b` of the cell's corner, which is only so for tiny
+    // cells.
+    if (round_box_sdf(float2(r) - m, r) <= -(b + 0.5)) return color;
+  } else if (all(e > m + 0.5)) {
+    // A cell without a bg is untouched when no neighbor reaches the fragment.
+    return color;
   }
 
+  uchar4 color_h = cell_bg_at(cells, grid_size, cell_pos + int2(dir.x, 0));
+  uchar4 color_v = cell_bg_at(cells, grid_size, cell_pos + int2(0, dir.y));
+  uchar4 color_d = cell_bg_at(cells, grid_size, cell_pos + dir);
+
+  // A cell with a bg owns the whole cell. For a cell without one, the
+  // fragment belongs to the block, among those of the neighbors with a
+  // translucent bg that reach it, whose shape covers it the most (the one
+  // it is the nearest to), with ties going to the horizontal neighbor, then
+  // the vertical one, then the diagonal one, so the owner never flickers.
+  // Picking by the shape instead of by the neighbor's rect keeps a corner
+  // that is rounded away in one block from leaving a gap that another block
+  // covers.
+  uchar4 owner = cell_color;
+  float s;
+  if (owner.a > 0) {
+    s = block_sdf(owner, cell_color, color_h, color_v, color_d, e, m, r);
+  } else {
+    float2 reach = m + 0.5;
+    s = 1e9;
+    if (color_h.a > 0 && color_h.a < 255 && e.x <= reach.x) {
+      owner = color_h;
+      s = block_sdf(owner, cell_color, color_h, color_v, color_d, e, m, r);
+    }
+    if (color_v.a > 0 && color_v.a < 255 && e.y <= reach.y) {
+      float s_v = block_sdf(color_v, cell_color, color_h, color_v, color_d, e, m, r);
+      if (s_v < s) {
+        owner = color_v;
+        s = s_v;
+      }
+    }
+    if (color_d.a > 0 && color_d.a < 255 && all(e <= reach)) {
+      float s_d = block_sdf(color_d, cell_color, color_h, color_v, color_d, e, m, r);
+      if (s_d < s) {
+        owner = color_d;
+        s = s_d;
+      }
+    }
+    if (owner.a == 0) return bg;
+  }
+
+  // The fill is cut at the edge of the shape (about 1 px antialiasing) and
+  // the outline is the part of the shape within `b` of that edge. Where the
+  // block meets another block the shapes are cut at the cell edge, so
+  // neither gets an outline there.
+  float coverage = saturate(0.5 - s);
+  float outline = saturate(b + 0.5 + s);
+
+  float4 fill = load_color(
+    owner,
+    uniforms.use_display_p3,
+    uniforms.use_linear_blending
+  );
+
   // Nothing to blend away from the outline and the rounded corners.
-  if (coverage >= 1.0 && outline <= 0.0) return color;
+  if (coverage >= 1.0 && outline <= 0.0) return fill;
 
   // The outline is the fill lightened (or darkened if it's light) and more
   // opaque. Colors are premultiplied here, so undo that to mix them.
-  float3 rgb = color.rgb / max(color.a, 0.0001);
+  float3 rgb = fill.rgb / max(fill.a, 0.0001);
 
   // Tell light from dark by the luminance of the linear color, converted
   // back so 0.5 is a mid gray whichever blending mode is used.
   float3 linear_rgb = uniforms.use_linear_blending ? rgb : linearize(float4(rgb, 1.0)).rgb;
   float lum = unlinearize(luminance(linear_rgb));
   float3 outline_rgb = mix(rgb, lum <= 0.5 ? float3(1.0) : float3(0.0), 0.35);
-  float outline_a = min(1.0, color.a + 0.35);
+  float outline_a = min(1.0, fill.a + 0.35);
   float4 outline_color = float4(outline_rgb * outline_a, outline_a);
 
-  return mix(color, outline_color, outline) * coverage;
+  return mix(fill, outline_color, outline) * coverage;
 }
 
 //-------------------------------------------------------------------

@@ -107,14 +107,21 @@ the video, so while a video is set:
   they remain easy to read. The terminal's default background is never drawn
   over the video.
 - With `background-video-cell-rounded`, every block of cells that share the
-  exact same background color gets rounded outer corners and an outline about
-  1 pixel wide, lighter than a dark fill and darker than a light one. Inner
-  corners of L-shaped blocks stay square.
+  exact same background color grows a little past its cells, about 0.4 of a
+  cell sideways and a little up and down, so text at its edge, such as the `❯`
+  that starts a Claude Code message, is not pressed against the outline. It
+  only grows over cells without a background color of their own, and into the
+  window padding. It gets rounded outer corners and an outline about 1 pixel
+  wide, lighter than a dark fill and darker than a light one. Inner corners of
+  L-shaped blocks stay square, and blocks of different colors that touch, such
+  as removed and added diff lines, share one outline.
+- Selected and inverse cells, the cursor of Claude Code's input for one, are
+  neither grown nor rounded, so the letters next to them stay readable.
 
 The terminal cannot tell a prompt box from any other colored cells, so this
-applies to all of them: diff lines, status lines, selections, and the small
-meters of programs such as htop, which become little pills. Turn the toggle off
-if that looks wrong for a program you use.
+applies to all of them: diff lines, status lines and the small meters of
+programs such as htop, which become little pills. Turn the toggle off if that
+looks wrong for a program you use.
 
 The boxes are not blurred more than the video behind them. The video is drawn
 by a separate layer the terminal renderer cannot read, so a stronger blur under

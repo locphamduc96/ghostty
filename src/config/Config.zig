@@ -779,12 +779,15 @@ foreground: Color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF },
 
 /// Round the outer corners of every block of cells that share the same
 /// background color and draw a thin outline around it, while
-/// `background-video` is set. This makes the boxes of programs such as
-/// Claude Code and Codex look like soft cards over the video.
+/// `background-video` is set. The block also grows a little past its cells,
+/// over cells without a background color of their own, so text at its edge
+/// is not pressed against the outline. This makes the boxes of programs such
+/// as Claude Code and Codex look like soft cards over the video.
 ///
-/// This applies to every block of equally colored cells, so small colored
-/// segments such as the meters of htop get rounded corners too. Set this
-/// to `false` to keep the square, outline-free cells.
+/// Selected and inverse cells are neither grown nor rounded. Every other
+/// block of equally colored cells is, so small colored segments such as the
+/// meters of htop get rounded corners too. Set this to `false` to keep the
+/// square, outline-free cells.
 ///
 /// This only applies on macOS.
 @"background-video-cell-rounded": bool = true,

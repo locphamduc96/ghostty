@@ -3218,12 +3218,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                         // Over a background video, cells with an explicit
                         // bg color are translucent so they don't hide it.
+                        //
+                        // This is capped at 254 so that only the selected
+                        // and reversed cells above are 255, which is how
+                        // the shader tells them apart: it draws those as
+                        // plain squares, while it grows and rounds the
+                        // others. 254 looks the same as 255.
                         if (comptime builtin.os.tag == .macos) {
                             if (self.config.background_video and bg_style != null) {
                                 const opacity: f64 = @floatFromInt(default);
-                                break :bg_alpha @intFromFloat(@round(
+                                break :bg_alpha @min(254, @as(u8, @intFromFloat(@round(
                                     opacity * self.config.background_video_cell_opacity,
-                                ));
+                                ))));
                             }
                         }
 
