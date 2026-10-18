@@ -135,7 +135,7 @@ final class BackgroundVideoPanel: NSObject, NSMenuItemValidation {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = NSPanel(
+        let panel = BackgroundVideoEditablePanel(
             contentRect: .zero,
             styleMask: [.titled, .closable, .utilityWindow],
             backing: .buffered,

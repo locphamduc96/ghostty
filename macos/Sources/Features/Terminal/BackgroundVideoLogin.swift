@@ -46,7 +46,7 @@ final class BackgroundVideoLogin: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
 
-        let window = NSWindow(
+        let window = BackgroundVideoEditableWindow(
             contentRect: webView.frame,
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
