@@ -533,6 +533,22 @@ extension Ghostty {
             return v.clamped(to: 0...1)
         }
 
+        var backgroundVideoCellOpacity: Double {
+            guard let config = self.config else { return 0.5 }
+            var v: Double = 0.5
+            let key = "background-video-cell-opacity"
+            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            return v.clamped(to: 0...1)
+        }
+
+        var backgroundVideoCellRounded: Bool {
+            guard let config = self.config else { return true }
+            var v = true
+            let key = "background-video-cell-rounded"
+            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            return v
+        }
+
         var backgroundVideoPlayInBackground: Bool {
             guard let config = self.config else { return false }
             var v = false

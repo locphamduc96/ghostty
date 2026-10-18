@@ -16,6 +16,8 @@ enum BackgroundVideoSettings {
         var volume: Double
         var playInBackground: Bool
         var maxFps: Int
+        var cellOpacity: Double
+        var cellRounded: Bool
     }
 
     static var configURL: URL {
@@ -42,6 +44,8 @@ enum BackgroundVideoSettings {
             background-video-volume = \(String(format: "%.2f", values.volume))
             background-video-play-in-background = \(values.playInBackground)
             background-video-max-fps = \(values.maxFps)
+            background-video-cell-opacity = \(String(format: "%.2f", values.cellOpacity))
+            background-video-cell-rounded = \(values.cellRounded)
 
             """
         try FileManager.default.createDirectory(
@@ -148,6 +152,16 @@ final class BackgroundVideoPanelModel: ObservableObject {
         didSet { tuningDidChange() }
     }
 
+    /// The boxes that programs such as Claude Code paint with a background
+    /// color. The renderer draws them, so they follow the saved config.
+    @Published var cellOpacity = 0.5 {
+        didSet { tuningDidChange() }
+    }
+
+    @Published var cellRounded = true {
+        didSet { tuningDidChange() }
+    }
+
     /// The saved video, as opposed to `link`, which may still be being typed.
     private var source: String?
     private var pendingSave: DispatchWorkItem?
@@ -167,6 +181,8 @@ final class BackgroundVideoPanelModel: ObservableObject {
         volume = config.backgroundVideoVolume
         playInBackground = config.backgroundVideoPlayInBackground
         maxFps = config.backgroundVideoMaxFps <= 30 ? 30 : 60
+        cellOpacity = config.backgroundVideoCellOpacity
+        cellRounded = config.backgroundVideoCellRounded
         error = nil
     }
 
@@ -230,7 +246,9 @@ final class BackgroundVideoPanelModel: ObservableObject {
                 blur: blur,
                 volume: volume,
                 playInBackground: playInBackground,
-                maxFps: maxFps))
+                maxFps: maxFps,
+                cellOpacity: cellOpacity,
+                cellRounded: cellRounded))
         } catch {
             self.error = "Could not save \(BackgroundVideoSettings.configURL.path): \(error.localizedDescription)"
             return
@@ -284,6 +302,8 @@ struct BackgroundVideoPanelView: View {
                     value: $model.volume,
                     in: 0...1,
                     label: model.volume > 0 ? percent(model.volume) : "Off")
+                sliderRow("Boxes", value: $model.cellOpacity, in: 0...1, label: percent(model.cellOpacity))
+                    .help("How opaque the boxes that programs such as Claude Code paint with a background color are.")
                 GridRow {
                     Text("Frame rate")
                     Picker("Frame rate", selection: $model.maxFps) {
@@ -299,6 +319,9 @@ struct BackgroundVideoPanelView: View {
 
             Toggle("Keep playing in background", isOn: $model.playInBackground)
                 .help("Don't pause the video while the windows are covered or minimized.")
+
+            Toggle("Round and outline boxes", isOn: $model.cellRounded)
+                .help("Round the corners of blocks of cells that share a background color and outline them.")
 
             Divider()
 

@@ -252,6 +252,10 @@ pub const Uniforms = extern struct {
         /// with linear alpha blending have a similar apparent weight
         /// (thickness) to gamma-incorrect blending.
         use_linear_correction: bool align(1) = false,
+
+        /// Rounds the corners of blocks of cell backgrounds and draws an
+        /// outline around them, used over a background video.
+        round_cell_bgs: bool align(1) = false,
     },
 
     const PaddingExtend = packed struct(u8) {

@@ -24,6 +24,7 @@ struct Uniforms {
   bool use_display_p3;
   bool use_linear_blending;
   bool use_linear_correction;
+  bool round_cell_bgs;
 };
 
 //-------------------------------------------------------------------
@@ -448,12 +449,26 @@ fragment float4 bg_image_fragment(
 //-------------------------------------------------------------------
 #pragma mark - Cell BG Shader
 
+// Whether the cell at `pos` is in the same block of cell backgrounds as a
+// cell with the color `color`: it's inside the grid and its color is
+// exactly the same.
+bool same_bg_block(
+  constant uchar4 *cells,
+  int2 grid_size,
+  int2 pos,
+  uchar4 color
+) {
+  if (any(pos < 0) || any(pos >= grid_size)) return false;
+  return all(cells[pos.y * grid_size.x + pos.x] == color);
+}
+
 fragment float4 cell_bg_fragment(
   FullScreenVertexOut in [[stage_in]],
   constant Uniforms& uniforms [[buffer(1)]],
   constant uchar4 *cells [[buffer(2)]]
 ) {
   int2 grid_pos = int2(floor((in.position.xy - uniforms.grid_padding.wx) / uniforms.cell_size));
+  int2 frag_cell = grid_pos;
 
   float4 bg = float4(0.0);
 
@@ -490,18 +505,90 @@ fragment float4 cell_bg_fragment(
   // Load the color for the cell.
   uchar4 cell_color = cells[grid_pos.y * uniforms.grid_size.x + grid_pos.x];
 
-  // Convert the color and return it.
+  // Convert the color.
   //
   // TODO: It might be a good idea to do a pass before this
   //       to convert all of the bg colors, so we don't waste
   //       a bunch of work converting the cell color in every
   //       fragment of each cell. It's not the most epxensive
   //       operation, but it is still wasted work.
-  return load_color(
+  float4 color = load_color(
     cell_color,
     uniforms.use_display_p3,
     uniforms.use_linear_blending
   );
+
+  // Only cells with a bg inside the grid are rounded and outlined (not the
+  // padding we extended in to), so return the plain color for the others.
+  if (!uniforms.round_cell_bgs || cell_color.a == 0 || any(frag_cell != grid_pos)) {
+    return color;
+  }
+
+  // Rounds the outer corners of a block of cells and outlines it, so
+  // painted boxes look like cards over a background video. A block is the
+  // cells with exactly the same color, so a neighbor belongs to it when it
+  // is inside the grid and has the same color. A fragment only depends on the
+  // neighbors on the side of the cell it's closest to: the horizontal,
+  // the vertical and the diagonal one.
+  float2 cell_size = uniforms.cell_size;
+  float r = min(cell_size.y / 3.0, cell_size.x / 2.0);
+  float b = max(1.0, round(cell_size.y / 20.0));
+
+  // The position in the cell in pixels. Y grows downward.
+  float2 p = in.position.xy - uniforms.grid_padding.wx - float2(grid_pos) * cell_size;
+
+  // The direction of the closest horizontal and vertical neighbor, and
+  // the distance to the closest vertical and horizontal edge of the cell.
+  bool2 near_start = p < cell_size * 0.5;
+  int2 dir = select(int2(1), int2(-1), near_start);
+  float2 e = select(cell_size - p, p, near_start);
+
+  // Fragments away from every edge and corner are not changed.
+  if (all(e >= max(r, b))) return color;
+
+  int2 grid_size = int2(uniforms.grid_size);
+  bool same_h = same_bg_block(cells, grid_size, grid_pos + int2(dir.x, 0), cell_color);
+  bool same_v = same_bg_block(cells, grid_size, grid_pos + int2(0, dir.y), cell_color);
+
+  float coverage = 1.0;
+  float outline;
+  if (!same_h && !same_v && all(e < r)) {
+    // Convex corner: the fill is cut by an arc around a center that is
+    // `r` in from both edges, and the outline follows that arc.
+    float d = length(e - r);
+    coverage = saturate(r - d + 0.5);
+    outline = smoothstep(r - b - 0.5, r - b + 0.5, d);
+  } else {
+    // Straight edges get an outline when the neighbor across them is not
+    // in the block. A concave corner stays square, with its outline notch
+    // filled.
+    float edge_h = saturate(b - e.x + 0.5);
+    float edge_v = saturate(b - e.y + 0.5);
+    outline = max(same_h ? 0.0 : edge_h, same_v ? 0.0 : edge_v);
+
+    // Only a concave corner needs the diagonal neighbor.
+    if (same_h && same_v && min(edge_h, edge_v) > 0.0) {
+      bool same_d = same_bg_block(cells, grid_size, grid_pos + dir, cell_color);
+      if (!same_d) outline = min(edge_h, edge_v);
+    }
+  }
+
+  // Nothing to blend away from the outline and the rounded corners.
+  if (coverage >= 1.0 && outline <= 0.0) return color;
+
+  // The outline is the fill lightened (or darkened if it's light) and more
+  // opaque. Colors are premultiplied here, so undo that to mix them.
+  float3 rgb = color.rgb / max(color.a, 0.0001);
+
+  // Tell light from dark by the luminance of the linear color, converted
+  // back so 0.5 is a mid gray whichever blending mode is used.
+  float3 linear_rgb = uniforms.use_linear_blending ? rgb : linearize(float4(rgb, 1.0)).rgb;
+  float lum = unlinearize(luminance(linear_rgb));
+  float3 outline_rgb = mix(rgb, lum <= 0.5 ? float3(1.0) : float3(0.0), 0.35);
+  float outline_a = min(1.0, color.a + 0.35);
+  float4 outline_color = float4(outline_rgb * outline_a, outline_a);
+
+  return mix(color, outline_color, outline) * coverage;
 }
 
 //-------------------------------------------------------------------

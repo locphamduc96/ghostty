@@ -753,6 +753,30 @@ foreground: Color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF },
 /// Volume of `background-video`, from `0` (muted, the default) to `1`.
 @"background-video-volume": f64 = 0,
 
+/// Opacity of cells that have an explicit background color while
+/// `background-video` is set, from `0` (invisible) to `1` (fully opaque).
+///
+/// Programs such as Claude Code and Codex paint their prompt and message
+/// boxes by giving a run of cells a background color. Drawn fully opaque,
+/// those boxes would hide the video, so they are made translucent instead.
+/// The terminal's default background is never drawn over the video, and
+/// selected and inverse cells always stay opaque.
+///
+/// This only applies on macOS.
+@"background-video-cell-opacity": f64 = 0.5,
+
+/// Round the outer corners of every block of cells that share the same
+/// background color and draw a thin outline around it, while
+/// `background-video` is set. This makes the boxes of programs such as
+/// Claude Code and Codex look like soft cards over the video.
+///
+/// This applies to every block of equally colored cells, so small colored
+/// segments such as the meters of htop get rounded corners too. Set this
+/// to `false` to keep the square, outline-free cells.
+///
+/// This only applies on macOS.
+@"background-video-cell-rounded": bool = true,
+
 /// The foreground and background color for selection. If this is not set, then
 /// the selection color is just the inverted window background and foreground
 /// (note: not to be confused with the cell bg/fg).

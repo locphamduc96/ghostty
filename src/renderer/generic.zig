@@ -594,6 +594,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             background_opacity: f64,
             background_opacity_cells: bool,
             background_video: bool,
+            background_video_cell_opacity: f64,
+            background_video_cell_rounded: bool,
             foreground: terminal.color.RGB,
             selection_background: ?configpkg.Config.TerminalColor,
             selection_foreground: ?configpkg.Config.TerminalColor,
@@ -656,6 +658,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .background_opacity = @max(0, @min(1, config.@"background-opacity")),
                     .background_opacity_cells = config.@"background-opacity-cells",
                     .background_video = config.@"background-video" != null,
+                    .background_video_cell_opacity = @max(0, @min(1, config.@"background-video-cell-opacity")),
+                    .background_video_cell_rounded = config.@"background-video-cell-rounded",
                     .font_thicken = config.@"font-thicken",
                     .font_thicken_strength = config.@"font-thicken-strength",
                     .font_features = font_features.list,
@@ -778,6 +782,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         .use_display_p3 = options.config.colorspace == .@"display-p3",
                         .use_linear_blending = options.config.blending.isLinear(),
                         .use_linear_correction = options.config.blending == .@"linear-corrected",
+                        .round_cell_bgs = false,
                     },
                 },
                 .custom_shader_uniforms = .{
@@ -1689,6 +1694,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // draws no background over it.
                 if (comptime builtin.os.tag == .macos) {
                     if (self.config.background_video) self.uniforms.bg_color[3] = 0;
+
+                    self.uniforms.bools.round_cell_bgs =
+                        self.config.background_video and
+                        self.config.background_video_cell_rounded;
                 }
 
                 // Prepare our overlay image for upload (or unload). This
@@ -3206,6 +3215,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                         // Cells that are reversed should be fully opaque.
                         if (style.flags.inverse) break :bg_alpha default;
+
+                        // Over a background video, cells with an explicit
+                        // bg color are translucent so they don't hide it.
+                        if (comptime builtin.os.tag == .macos) {
+                            if (self.config.background_video and bg_style != null) {
+                                const opacity: f64 = @floatFromInt(default);
+                                break :bg_alpha @intFromFloat(@round(
+                                    opacity * self.config.background_video_cell_opacity,
+                                ));
+                            }
+                        }
 
                         // If the user requested to have opacity on all cells, apply it.
                         if (self.config.background_opacity_cells and bg_style != null) {

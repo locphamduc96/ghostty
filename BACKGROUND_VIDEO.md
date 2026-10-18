@@ -37,11 +37,14 @@ H.264 only: AVFoundation cannot play YouTube's VP9/WebM streams.
 | **Blur** | Blur radius applied to the video. |
 | **Volume** | Volume, `Off` by default. Only streams that carry audio have any. |
 | **Frame rate** | Highest frame rate to use, 30 or 60, for web links. |
+| **Boxes** | Opacity of the cells programs paint with a background color, see [Boxes](#boxes). |
 | **Keep playing in background** | Do not pause while the windows are covered or minimized. |
+| **Round and outline boxes** | Round the corners of those boxes and draw a thin outline around them. |
 | **YouTube account** | **Sign In…** / **Sign Out**, see [YouTube notes](#youtube-notes). |
 
-Dim, Blur and Volume apply live. Changing the frame rate resolves a web link
-again, which takes a few seconds.
+Dim, Blur and Volume apply live, Boxes and its toggle once the slider
+settles. Changing the frame rate resolves a web link again, which takes a few
+seconds.
 
 ## Config keys
 
@@ -53,9 +56,35 @@ again, which takes a few seconds.
 | `background-video-volume` | `0` | `0` (muted) to `1`. |
 | `background-video-play-in-background` | `false` | Keep playing while no window showing the video is visible. |
 | `background-video-max-fps` | `60` | Highest frame rate for sources that offer several. |
+| `background-video-cell-opacity` | `0.5` | Opacity of cells with an explicit background color, `0` to `1`. |
+| `background-video-cell-rounded` | `true` | Round and outline blocks of cells that share a background color. |
 
 While a video is set, `background-opacity` does not apply; it applies again
 once the video is turned off.
+
+## Boxes
+
+Claude Code, Codex and other programs draw their prompt and message boxes by
+giving a run of cells a background color. Drawn opaque, those boxes would hide
+the video, so while a video is set:
+
+- Cells with an explicit background color are drawn at
+  `background-video-cell-opacity`. Selected and inverse cells stay opaque, so
+  they remain easy to read. The terminal's default background is never drawn
+  over the video.
+- With `background-video-cell-rounded`, every block of cells that share the
+  exact same background color gets rounded outer corners and an outline about
+  1 pixel wide, lighter than a dark fill and darker than a light one. Inner
+  corners of L-shaped blocks stay square.
+
+The terminal cannot tell a prompt box from any other colored cells, so this
+applies to all of them: diff lines, status lines, selections, and the small
+meters of programs such as htop, which become little pills. Turn the toggle off
+if that looks wrong for a program you use.
+
+The boxes are not blurred more than the video behind them. The video is drawn
+by a separate layer the terminal renderer cannot read, so a stronger blur under
+the boxes would need a second blurred copy of the video, masked to their shape.
 
 ## How it behaves
 

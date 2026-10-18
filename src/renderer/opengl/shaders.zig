@@ -218,7 +218,11 @@ pub const Uniforms = extern struct {
         /// (thickness) to gamma-incorrect blending.
         use_linear_correction: bool = false,
 
-        _padding: u28 = 0,
+        /// Rounds the corners of blocks of cell backgrounds and draws an
+        /// outline around them. Only the Metal shaders implement this.
+        round_cell_bgs: bool = false,
+
+        _padding: u27 = 0,
     };
 
     const PaddingExtend = packed struct(u32) {
