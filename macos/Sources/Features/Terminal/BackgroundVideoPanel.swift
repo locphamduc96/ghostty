@@ -265,6 +265,8 @@ struct BackgroundVideoPanelView: View {
                     .keyboardShortcut(.defaultAction)
             }
 
+            BackgroundVideoProgressRow(progress: player.progress)
+
             if let error = model.error {
                 Text(error)
                     .font(.callout)
@@ -334,5 +336,64 @@ struct BackgroundVideoPanelView: View {
 
     private func percent(_ value: Double) -> String {
         "\(Int((value * 100).rounded())) %"
+    }
+}
+
+/// Elapsed time, a slider and the length of the video. Watches only the
+/// progress, so its per-second updates redraw this row and nothing else.
+struct BackgroundVideoProgressRow: View {
+    @ObservedObject var progress: BackgroundVideoProgress
+
+    /// Where the thumb is while it is being dragged. The video is seeked once,
+    /// on release, not for every step of the drag.
+    @State private var scrubValue: Double?
+
+    var body: some View {
+        switch progress.duration {
+        case .live:
+            HStack {
+                Text("Live")
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+        case .finite(let duration):
+            HStack(spacing: 8) {
+                Text(Self.format(scrubValue ?? progress.elapsed, duration: duration))
+                    .monospacedDigit()
+                Slider(
+                    value: Binding(
+                        get: { scrubValue ?? min(progress.elapsed, duration) },
+                        set: { scrubValue = $0 }),
+                    in: 0...duration
+                ) { isEditing in
+                    guard !isEditing, let scrubValue else { return }
+                    BackgroundVideoPlayer.shared.seek(to: scrubValue)
+                    self.scrubValue = nil
+                }
+                Text(Self.format(duration, duration: duration))
+                    .monospacedDigit()
+            }
+        case .unavailable:
+            HStack(spacing: 8) {
+                Text(Self.placeholder)
+                    .monospacedDigit()
+                Slider(value: .constant(0), in: 0...1)
+                    .disabled(true)
+                Text(Self.placeholder)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private static let placeholder = "--:--"
+
+    /// `m:ss`, or `h:mm:ss` when `duration` is an hour or more, so both labels
+    /// of a row use the same form.
+    static func format(_ seconds: TimeInterval, duration: TimeInterval) -> String {
+        let total = seconds.isFinite ? Int(max(seconds, 0)) : 0
+        if duration >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

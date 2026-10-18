@@ -50,9 +50,33 @@ final class BackgroundVideoPlayer: ObservableObject {
     /// AVAssetResourceLoader only holds its delegate weakly.
     private var playlistLoader: PlaylistLoader?
 
+    /// Where playback is, for the Background Video panel. A separate object so
+    /// its per-second updates don't redraw everything that watches the player.
+    let progress = BackgroundVideoProgress()
+
+    private let positions = BackgroundVideoPositions()
+    private var timeObserver: Any?
+
+    /// The link the current item was made for. `source` already holds the next
+    /// link while the old item is still being replaced, so positions are saved
+    /// under this one.
+    private var itemSource: String?
+
+    /// Set once a stored position has been seeked to, or when there was none.
+    /// Until then the player sits near 0 and must not overwrite the stored one.
+    private var canSavePosition = false
+    private var lastPositionSave = ProcessInfo.processInfo.systemUptime
+
     /// Told once why `source` failed to load, so a bad link entered in the
     /// Background Video dialog doesn't fail silently. Cleared once it plays.
     private var failureHandler: (source: String, handler: (String) -> Void)?
+
+    private static let progressInterval: TimeInterval = 1
+    private static let positionSaveInterval: TimeInterval = 5
+
+    /// Seeks don't need to land on an exact frame, which would cost a decode
+    /// from the previous keyframe.
+    private static let seekTolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
 
     private static let initialRetryDelay: TimeInterval = 5
     private static let maxRetryDelay: TimeInterval = 300
@@ -64,6 +88,28 @@ final class BackgroundVideoPlayer: ObservableObject {
     /// The largest frame the player may pick from an adaptive stream. The
     /// video is blurred and dimmed, so more pixels only cost CPU.
     private static let maxResolution = CGSize(width: 1920, height: 1080)
+
+    init() {
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: Self.progressInterval, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            self?.tick(time)
+        }
+
+        // No queue, so the position is written before the app exits.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.savePosition()
+        }
+    }
+
+    deinit {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+        }
+    }
 
     func setSource(_ newSource: String?) {
         guard newSource != source else { return }
@@ -147,8 +193,27 @@ final class BackgroundVideoPlayer: ObservableObject {
         if wanted && !isPaused && player.currentItem != nil {
             player.play()
         } else {
+            if player.rate > 0 { savePosition() }
             player.pause()
         }
+    }
+
+    /// Jumps to a time in a video with a known length. Does nothing for live
+    /// streams or while nothing is loaded.
+    func seek(to seconds: TimeInterval) {
+        guard let item = player.currentItem, item.status == .readyToPlay,
+              case .finite(let duration) = progress.duration else { return }
+        let target = min(max(seconds, 0), duration)
+        player.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: Self.seekTolerance,
+            toleranceAfter: Self.seekTolerance)
+        progress.elapsed = target
+
+        // A deliberate seek supersedes a resume still in flight, so the time
+        // the user picked is the one worth remembering.
+        canSavePosition = true
+        savePosition(at: target)
     }
 
     private func load() {
@@ -166,7 +231,7 @@ final class BackgroundVideoPlayer: ObservableObject {
                     // Host and path only: the query holds a signature.
                     let target = (stream.url.host ?? "") + stream.url.path.prefix(60)
                     Self.logger.info("background-video playing \(target, privacy: .public)")
-                    self.setItem(self.makeItem(for: stream))
+                    self.setItem(self.makeItem(for: stream), source: source)
                 case .failure(let error):
                     Self.logger.warning("background-video unavailable: \(error.description, privacy: .public)")
                     self.reportFailure(error.description)
@@ -196,21 +261,36 @@ final class BackgroundVideoPlayer: ObservableObject {
         return item
     }
 
-    private func setItem(_ item: AVPlayerItem?) {
+    /// `source` is the link `item` was made for. The position of the item being
+    /// replaced is saved first, so reloads continue where they left off.
+    private func setItem(_ item: AVPlayerItem?, source: String? = nil) {
+        savePosition()
         itemObservers.forEach { NotificationCenter.default.removeObserver($0) }
         itemObservers = []
         statusObservation = nil
+        itemSource = source
+        canSavePosition = false
+        progress.reset()
         player.replaceCurrentItem(with: item)
 
         if let item {
             let center = NotificationCenter.default
             itemObservers = [
-                center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                    self?.player.seek(to: .zero)
+                center.addObserver(
+                    forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+                ) { [weak self, weak item] _ in
+                    // A notification queued before the item was replaced is stale.
+                    guard let self, let item, player.currentItem === item else { return }
+                    // It loops, so the next play starts from the top.
+                    if let source { positions.remove(for: source) }
+                    player.seek(to: .zero)
                 },
-                center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                center.addObserver(
+                    forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+                ) { [weak self, weak item] _ in
+                    guard let self, let item, player.currentItem === item else { return }
                     Self.logger.warning("background-video stream stopped, reloading")
-                    self?.scheduleRetry()
+                    scheduleRetry()
                 },
             ]
             statusObservation = item.observe(\.status) { [weak self] item, _ in
@@ -222,6 +302,7 @@ final class BackgroundVideoPlayer: ObservableObject {
                     case .readyToPlay:
                         self.retryDelay = Self.initialRetryDelay
                         self.failureHandler = nil
+                        self.refreshDuration(of: item)
                     case .failed:
                         Self.logger.warning("background-video failed to play: \(message, privacy: .public)")
                         self.reportFailure(message)
@@ -244,6 +325,80 @@ final class BackgroundVideoPlayer: ObservableObject {
         updatePlayback()
     }
 
+    private func tick(_ time: CMTime) {
+        guard let item = player.currentItem else { return }
+        if time.isNumeric {
+            progress.elapsed = max(time.seconds, 0)
+        }
+        if item.status == .readyToPlay {
+            refreshDuration(of: item)
+        }
+
+        // The observer also fires when playback starts, stops or jumps, so
+        // counting its ticks would save too often.
+        if player.rate > 0, ProcessInfo.processInfo.systemUptime - lastPositionSave >= Self.positionSaveInterval {
+            savePosition()
+        }
+    }
+
+    /// Follows the length of a ready item, which can change: a live stream
+    /// that ends becomes a plain video. Only the first length picks up where
+    /// the video was left off; later changes never seek. Live streams are
+    /// never resumed.
+    private func refreshDuration(of item: AVPlayerItem) {
+        guard player.currentItem === item else { return }
+        let updated = BackgroundVideoProgress.Duration(item.duration)
+
+        // A length that is briefly unknown again must not wipe what is known.
+        let previous = progress.duration
+        guard updated != .unavailable, updated != previous else { return }
+        progress.duration = updated
+
+        guard case .finite(let duration) = updated else { return }
+        if previous == .unavailable {
+            resumePosition(of: item, duration: duration)
+        } else if previous == .live {
+            canSavePosition = true
+        }
+    }
+
+    private func resumePosition(of item: AVPlayerItem, duration: TimeInterval) {
+        guard let itemSource, let position = positions.resumePosition(for: itemSource, duration: duration) else {
+            canSavePosition = true
+            return
+        }
+
+        Self.logger.info("background-video resuming at \(Int(position), privacy: .public)s")
+        progress.elapsed = position
+        player.seek(
+            to: CMTime(seconds: position, preferredTimescale: 600),
+            toleranceBefore: Self.seekTolerance,
+            toleranceAfter: Self.seekTolerance
+        ) { [weak self, weak item] finished in
+            // An interrupted seek never reached the stored position. A seek by
+            // the user enables saving itself.
+            guard finished else { return }
+            DispatchQueue.main.async {
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.canSavePosition = true
+            }
+        }
+    }
+
+    /// Remembers where the current item is, unless it never got ready, is
+    /// still seeking to a stored position, or has no length. An item that
+    /// failed after playing is still saved, so the retry loses no more than a
+    /// second: it can't report its time any more, so the last tick stands in.
+    private func savePosition(at seconds: TimeInterval? = nil) {
+        lastPositionSave = ProcessInfo.processInfo.systemUptime
+        guard canSavePosition, let itemSource, let item = player.currentItem,
+              case .finite(let duration) = progress.duration else { return }
+        let current = item.status == .readyToPlay ? player.currentTime().seconds : progress.elapsed
+        let position = min(max(seconds ?? current, 0), duration)
+        guard position.isFinite else { return }
+        positions.save(position, for: itemSource)
+    }
+
     /// Stream URLs from yt-dlp expire after a few hours and networks drop,
     /// so failures reload the source with an increasing delay.
     private func scheduleRetry() {
@@ -257,6 +412,117 @@ final class BackgroundVideoPlayer: ObservableObject {
             guard let self, generation == self.generation else { return }
             self.load()
         }
+    }
+}
+
+// MARK: Progress
+
+/// How far along the current video is. Published apart from
+/// `BackgroundVideoPlayer` because it changes every second.
+final class BackgroundVideoProgress: ObservableObject {
+    enum Duration: Equatable {
+        /// Nothing is playing, or the item is not ready yet.
+        case unavailable
+
+        /// An indefinite stream, which cannot be seeked.
+        case live
+        case finite(TimeInterval)
+
+        /// Classifies an item's `duration`. A value that is not known yet is
+        /// `.unavailable`.
+        init(_ time: CMTime) {
+            if time.isIndefinite || time.isPositiveInfinity {
+                self = .live
+            } else if time.isNumeric, time.seconds > 0 {
+                self = .finite(time.seconds)
+            } else {
+                self = .unavailable
+            }
+        }
+    }
+
+    @Published fileprivate(set) var elapsed: TimeInterval = 0
+    @Published fileprivate(set) var duration = Duration.unavailable
+
+    fileprivate func reset() {
+        elapsed = 0
+        duration = .unavailable
+    }
+}
+
+// MARK: Remembered Positions
+
+/// Where each video was left, so it continues from there the next time it
+/// plays. Kept in user defaults, by link, for the most recent links only.
+struct BackgroundVideoPositions {
+    static let defaultsKey = "BackgroundVideoPositions"
+    static let maxEntries = 50
+
+    /// A position this close to the end starts over instead of resuming.
+    static let endMargin: TimeInterval = 10
+
+    private static let positionField = "position"
+    private static let updatedField = "updated"
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// Links that differ only in surrounding whitespace are the same video.
+    private static func key(for source: String) -> String {
+        source.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var mapEntries: [String: [String: Double]] {
+        defaults.dictionary(forKey: Self.defaultsKey) as? [String: [String: Double]] ?? [:]
+    }
+
+    func position(for source: String) -> TimeInterval? {
+        mapEntries[Self.key(for: source)]?[Self.positionField]
+    }
+
+    func save(_ position: TimeInterval, for source: String, at date: Date = Date()) {
+        let key = Self.key(for: source)
+        guard !key.isEmpty else { return }
+
+        var mapEntries = self.mapEntries
+        mapEntries[key] = [Self.positionField: position, Self.updatedField: date.timeIntervalSince1970]
+        if mapEntries.count > Self.maxEntries {
+            let listOldest = mapEntries
+                .sorted { ($0.value[Self.updatedField] ?? 0) < ($1.value[Self.updatedField] ?? 0) }
+                .prefix(mapEntries.count - Self.maxEntries)
+            for (oldKey, _) in listOldest {
+                mapEntries.removeValue(forKey: oldKey)
+            }
+        }
+        defaults.set(mapEntries, forKey: Self.defaultsKey)
+    }
+
+    func remove(for source: String) {
+        var mapEntries = self.mapEntries
+        guard mapEntries.removeValue(forKey: Self.key(for: source)) != nil else { return }
+        defaults.set(mapEntries, forKey: Self.defaultsKey)
+    }
+
+    /// Whether a video `duration` long should start at `position`. A video
+    /// without a finite length, a live stream, never resumes.
+    static func shouldResume(at position: TimeInterval, duration: TimeInterval) -> Bool {
+        duration.isFinite && position > 0 && position < duration - endMargin
+    }
+
+    /// The stored position to start at, or nil to start from the beginning.
+    /// A position in the last seconds is forgotten.
+    func resumePosition(for source: String, duration: TimeInterval) -> TimeInterval? {
+        guard duration.isFinite, let position = position(for: source) else { return nil }
+        if Self.shouldResume(at: position, duration: duration) {
+            return position
+        }
+        if position >= duration - Self.endMargin {
+            remove(for: source)
+        }
+        return nil
     }
 }
 

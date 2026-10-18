@@ -32,6 +32,7 @@ H.264 only: AVFoundation cannot play YouTube's VP9/WebM streams.
 | --- | --- |
 | Link field, **Choose File…**, **Play**, **Turn Off** | Pick the video, start it, or remove it. |
 | **Pause** / **Resume** | Pauses by hand until resumed or until another video is played. Also in **View > Pause Background Video** (Opt+Cmd+B). |
+| Progress bar | Elapsed time, a slider and the length. Drag the slider to jump: the video seeks when you let go. Live streams show `Live` instead, and the bar is disabled until a video is ready. |
 | **Dim** | How strongly the terminal background color covers the video. |
 | **Blur** | Blur radius applied to the video. |
 | **Volume** | Volume, `Off` by default. Only streams that carry audio have any. |
@@ -72,6 +73,15 @@ once the video is turned off.
 - Stream URLs from `yt-dlp` expire after a few hours, and networks drop. A
   stream that fails or does not start within 30 seconds is resolved again with
   an increasing delay, from 5 seconds up to 5 minutes.
+- The position is remembered for each link, so the video continues where you
+  left off. The link counts as written: `youtu.be/X` and
+  `youtube.com/watch?v=X` are different videos. The last 50 links are kept, in
+  the app's user defaults.
+- It resumes the next time the video plays, after quitting, and after a reload
+  (expired stream URL, frame rate change, sign-in).
+- Live streams are never resumed. A position in the last 10 seconds starts the
+  video over. Once the video plays to the end, it starts over and the saved
+  position counts from the top again.
 
 ## YouTube notes
 
@@ -88,6 +98,8 @@ once the video is turned off.
   can disappear. **Sign Out** deletes the file and clears the web view's data.
 - Google may ask for extra verification when signing in from a new device, for
   example a video selfie. The web view may not be able to complete it.
+- A video that offers no HLS format falls back to a single-file video-only
+  format, which has no sound. This is not fixed.
 - A long video with no HLS format cannot be streamed: the player does not start
   its single-file stream. Download a clip and use **Choose File…** instead.
 
