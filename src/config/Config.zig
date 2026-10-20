@@ -68,6 +68,11 @@ pub const compatibility = std.StaticStringMap(
     // to set a radius).
     .{ "background-blur-radius", cli.compatibilityRenamed(Config, "background-blur") },
 
+    // These were gated behind `background-video` when they were added, but
+    // they apply over anything behind the terminal, so they lost the prefix.
+    .{ "background-video-cell-opacity", cli.compatibilityRenamed(Config, "cell-background-opacity") },
+    .{ "background-video-cell-rounded", cli.compatibilityRenamed(Config, "cell-background-rounded") },
+
     // Ghostty 1.2 renamed all our adw options to gtk because we now have
     // a hard dependency on libadwaita.
     .{ "adw-toolbar-style", cli.compatibilityRenamed(Config, "gtk-toolbar-style") },
@@ -765,32 +770,43 @@ foreground: Color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF },
 /// This only applies on macOS.
 @"background-video-controls": bool = true,
 
-/// Opacity of cells that have an explicit background color while
-/// `background-video` is set, from `0` (invisible) to `1` (fully opaque).
+/// Opacity of cells that have an explicit background color, from `0`
+/// (invisible) to `1` (fully opaque).
 ///
 /// Programs such as Claude Code and Codex paint their prompt and message
-/// boxes by giving a run of cells a background color. Drawn fully opaque,
-/// those boxes would hide the video, so they are made translucent instead.
-/// The terminal's default background is never drawn over the video, and
-/// selected and inverse cells always stay opaque.
+/// boxes by giving a run of cells a background color. Making those
+/// translucent lets whatever sits behind the terminal show through them,
+/// whether that is `background-video`, `background-image`, or the desktop
+/// behind a window with `background-opacity` set.
+///
+/// When unset this follows `background-video`: cells are `0.5` while a video
+/// is set, and fully opaque otherwise.
+///
+/// The terminal's default background is never drawn over a background video,
+/// and selected and inverse cells always stay opaque.
+///
+/// This takes precedence over `background-opacity-cells` for the cells it
+/// applies to, which are the ones with an explicit background color.
 ///
 /// This only applies on macOS.
-@"background-video-cell-opacity": f64 = 0.5,
+@"cell-background-opacity": ?f64 = null,
 
 /// Round the outer corners of every block of cells that share the same
-/// background color and draw a thin outline around it, while
-/// `background-video` is set. The block also grows a little past its cells,
-/// over cells without a background color of their own, so text at its edge
-/// is not pressed against the outline. This makes the boxes of programs such
-/// as Claude Code and Codex look like soft cards over the video.
+/// background color and draw a thin outline around it. The block also grows
+/// a little past its cells, over cells without a background color of their
+/// own, so text at its edge is not pressed against the outline. This makes
+/// the boxes of programs such as Claude Code and Codex look like soft cards,
+/// over a background video or over a plain background alike.
+///
+/// When unset this follows `background-video`: blocks are rounded while a
+/// video is set, and square otherwise.
 ///
 /// Selected and inverse cells are neither grown nor rounded. Every other
 /// block of equally colored cells is, so small colored segments such as the
-/// meters of htop get rounded corners too. Set this to `false` to keep the
-/// square, outline-free cells.
+/// meters of htop get rounded corners too.
 ///
 /// This only applies on macOS.
-@"background-video-cell-rounded": bool = true,
+@"cell-background-rounded": ?bool = null,
 
 /// The foreground and background color for selection. If this is not set, then
 /// the selection color is just the inverted window background and foreground
@@ -11375,6 +11391,37 @@ test "compatibility: scrollback-limit renamed to bytes" {
         std.math.maxInt(usize),
         cfg.@"scrollback-limit-bytes".value,
     );
+}
+
+test "compatibility: background-video-cell-* renamed to cell-background-*" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+
+    // These stay unset so the renderer can tell and follow
+    // `background-video` for them.
+    try testing.expectEqual(@as(?f64, null), cfg.@"cell-background-opacity");
+    try testing.expectEqual(@as(?bool, null), cfg.@"cell-background-rounded");
+
+    var old_it: TestIterator = .{ .data = &.{
+        "--background-video-cell-opacity=0.25",
+        "--background-video-cell-rounded=false",
+    } };
+    try cfg.loadIter(alloc, &old_it);
+
+    try testing.expectEqual(@as(?f64, 0.25), cfg.@"cell-background-opacity");
+    try testing.expectEqual(@as(?bool, false), cfg.@"cell-background-rounded");
+
+    var new_it: TestIterator = .{ .data = &.{
+        "--cell-background-opacity=0.75",
+        "--cell-background-rounded=true",
+    } };
+    try cfg.loadIter(alloc, &new_it);
+
+    try testing.expectEqual(@as(?f64, 0.75), cfg.@"cell-background-opacity");
+    try testing.expectEqual(@as(?bool, true), cfg.@"cell-background-rounded");
 }
 
 test "compatibility: gtk-single-instance desktop" {

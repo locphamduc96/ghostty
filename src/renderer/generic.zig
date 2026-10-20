@@ -594,8 +594,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             background_opacity: f64,
             background_opacity_cells: bool,
             background_video: bool,
-            background_video_cell_opacity: f64,
-            background_video_cell_rounded: bool,
+            cell_background_opacity: f64,
+            cell_background_rounded: bool,
             foreground: terminal.color.RGB,
             selection_background: ?configpkg.Config.TerminalColor,
             selection_foreground: ?configpkg.Config.TerminalColor,
@@ -658,8 +658,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .background_opacity = @max(0, @min(1, config.@"background-opacity")),
                     .background_opacity_cells = config.@"background-opacity-cells",
                     .background_video = config.@"background-video" != null,
-                    .background_video_cell_opacity = @max(0, @min(1, config.@"background-video-cell-opacity")),
-                    .background_video_cell_rounded = config.@"background-video-cell-rounded",
+
+                    // Unset, these follow `background-video`: the cells are
+                    // drawn as translucent, rounded cards over a video, and
+                    // like any other terminal's without one.
+                    .cell_background_opacity = @max(0, @min(1, config.@"cell-background-opacity" orelse
+                        if (config.@"background-video" != null) @as(f64, 0.5) else 1.0)),
+                    .cell_background_rounded = config.@"cell-background-rounded" orelse
+                        (config.@"background-video" != null),
                     .font_thicken = config.@"font-thicken",
                     .font_thicken_strength = config.@"font-thicken-strength",
                     .font_features = font_features.list,
@@ -1696,8 +1702,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     if (self.config.background_video) self.uniforms.bg_color[3] = 0;
 
                     self.uniforms.bools.round_cell_bgs =
-                        self.config.background_video and
-                        self.config.background_video_cell_rounded;
+                        self.config.cell_background_rounded;
                 }
 
                 // Prepare our overlay image for upload (or unload). This
@@ -3216,19 +3221,24 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         // Cells that are reversed should be fully opaque.
                         if (style.flags.inverse) break :bg_alpha default;
 
-                        // Over a background video, cells with an explicit
-                        // bg color are translucent so they don't hide it.
+                        // Cells with an explicit bg color are translucent so
+                        // they don't hide what is behind the terminal, be that
+                        // a background video, a background image or the
+                        // desktop behind a transparent window.
                         //
-                        // This is capped at 254 so that only the selected
-                        // and reversed cells above are 255, which is how
-                        // the shader tells them apart: it draws those as
-                        // plain squares, while it grows and rounds the
-                        // others. 254 looks the same as 255.
+                        // This is capped at 254 so that only the selected and
+                        // reversed cells above are 255, which is how the
+                        // shader tells them apart: it draws those as plain
+                        // squares, while it grows and rounds the others. 254
+                        // looks the same as 255, so the cap is also what lets
+                        // the cells be rounded while fully opaque.
                         if (comptime builtin.os.tag == .macos) {
-                            if (self.config.background_video and bg_style != null) {
+                            const cell_bg = self.config.cell_background_opacity < 1.0 or
+                                self.config.cell_background_rounded;
+                            if (cell_bg and bg_style != null) {
                                 const opacity: f64 = @floatFromInt(default);
                                 break :bg_alpha @min(254, @as(u8, @intFromFloat(@round(
-                                    opacity * self.config.background_video_cell_opacity,
+                                    opacity * self.config.cell_background_opacity,
                                 ))));
                             }
                         }

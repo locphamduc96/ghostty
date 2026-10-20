@@ -32,7 +32,7 @@ H.264 only: AVFoundation cannot play YouTube's VP9/WebM streams.
 | --- | --- |
 | Link field, **Choose File…**, **Play**, **Turn Off** | Pick the video, start it, or remove it. |
 | **Pause** / **Resume** | Pauses by hand until resumed or until another video is played. Also in **View > Pause Background Video** (Opt+Cmd+B). |
-| Progress bar | Elapsed time, a slider and the length. Drag the slider to jump: the video seeks when you let go. Live streams show `Live` instead, and the bar is disabled until a video is ready. |
+| Progress bar | Elapsed time, a slider and the length. Drag the slider to jump: the video seeks when you let go, and the slider stays at the time you picked while a web stream buffers, so only the picture catches up late. Live streams show `Live` instead, and the bar is disabled until a video is ready. |
 | **Dim** | How strongly the terminal background color covers the video. |
 | **Blur** | Blur radius applied to the video. |
 | **Volume** | Volume, `Off` by default. Only streams that carry audio have any. |
@@ -57,12 +57,38 @@ seconds.
 | `background-video-volume` | `0` | `0` (muted) to `1`. |
 | `background-video-play-in-background` | `false` | Keep playing while no window showing the video is visible. |
 | `background-video-max-fps` | `60` | Highest frame rate for sources that offer several. |
-| `background-video-cell-opacity` | `0.5` | Opacity of cells with an explicit background color, `0` to `1`. |
-| `background-video-cell-rounded` | `true` | Round and outline blocks of cells that share a background color. |
 | `background-video-controls` | `true` | Show the control bar and the progress line in the windows. |
+| `cell-background-opacity` | follows video | Opacity of cells with an explicit background color, `0` to `1`. |
+| `cell-background-rounded` | follows video | Round and outline blocks of cells that share a background color. |
+
+The last two are not tied to a video, see [Boxes](#boxes). Unset, they follow
+`background-video`, which is why the boxes look the way they do out of the box.
+`background-video-cell-opacity` and `background-video-cell-rounded` are their
+old names and still work.
 
 While a video is set, `background-opacity` does not apply; it applies again
 once the video is turned off.
+
+### Boxes without a video
+
+The boxes are drawn by the terminal, not by the video layer, so they do not
+need a video. Set the two `cell-background-*` keys yourself and they stay after
+the video is turned off:
+
+```
+cell-background-opacity = 0.5
+cell-background-rounded = true
+```
+
+Alone, that draws the boxes as rounded, outlined cards tinted towards the
+window background. For the look of a video without one, give them something to
+show through to: `background-image` for a still picture, or `background-opacity`
+with `background-blur` for the blurred desktop.
+
+The panel's two controls do the same thing, and it only writes a key once you
+move that control. Until then the key is left out, so it keeps following the
+video: the boxes become cards when you start a video and go flat when you turn
+it off. Move one control and that one is pinned for good, video or not.
 
 ## Controls in the window
 
@@ -74,7 +100,8 @@ its sliders. From left to right it has:
 
 - A pause / play button, the same manual pause as in the panel.
 - The progress: elapsed time, a slider and the length. Drag the slider to jump;
-  the video seeks when you let go. Live streams show `Live` instead.
+  the video seeks when you let go, and the slider holds the time you picked
+  while a web stream buffers. Live streams show `Live` instead.
 - A speaker button that mutes, and brings the volume back when clicked again.
   It remembers the last volume you had, or goes to half when there was none.
   Next to it is the volume slider.
@@ -103,10 +130,10 @@ giving a run of cells a background color. Drawn opaque, those boxes would hide
 the video, so while a video is set:
 
 - Cells with an explicit background color are drawn at
-  `background-video-cell-opacity`. Selected and inverse cells stay opaque, so
+  `cell-background-opacity`. Selected and inverse cells stay opaque, so
   they remain easy to read. The terminal's default background is never drawn
   over the video.
-- With `background-video-cell-rounded`, every block of cells that share the
+- With `cell-background-rounded`, every block of cells that share the
   exact same background color grows a little past its cells, about 0.4 of a
   cell sideways and a little up and down, so text at its edge, such as the `❯`
   that starts a Claude Code message, is not pressed against the outline. It

@@ -254,7 +254,8 @@ pub const Uniforms = extern struct {
         use_linear_correction: bool align(1) = false,
 
         /// Rounds the corners of blocks of cell backgrounds and draws an
-        /// outline around them, used over a background video.
+        /// outline around them, so they read as cards over whatever is
+        /// behind the terminal.
         round_cell_bgs: bool align(1) = false,
     },
 

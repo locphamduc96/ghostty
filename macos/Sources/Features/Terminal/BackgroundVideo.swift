@@ -65,6 +65,10 @@ final class BackgroundVideoPlayer: ObservableObject {
     /// Set once a stored position has been seeked to, or when there was none.
     /// Until then the player sits near 0 and must not overwrite the stored one.
     private var canSavePosition = false
+
+    /// Bumped on every seek, so the completion of a superseded one leaves the
+    /// newer target alone.
+    private var seekGeneration = 0
     private var lastPositionSave = ProcessInfo.processInfo.systemUptime
 
     /// Told once why `source` failed to load, so a bad link entered in the
@@ -204,11 +208,18 @@ final class BackgroundVideoPlayer: ObservableObject {
         guard let item = player.currentItem, item.status == .readyToPlay,
               case .finite(let duration) = progress.duration else { return }
         let target = min(max(seconds, 0), duration)
+        seekGeneration += 1
+        let generation = seekGeneration
+        progress.beginSeek(to: target)
         player.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: Self.seekTolerance,
-            toleranceAfter: Self.seekTolerance)
-        progress.elapsed = target
+            toleranceAfter: Self.seekTolerance
+        ) { [weak self, weak item] _ in
+            DispatchQueue.main.async {
+                self?.finishSeek(generation, of: item)
+            }
+        }
 
         // A deliberate seek supersedes a resume still in flight, so the time
         // the user picked is the one worth remembering.
@@ -328,17 +339,27 @@ final class BackgroundVideoPlayer: ObservableObject {
     private func tick(_ time: CMTime) {
         guard let item = player.currentItem else { return }
         if time.isNumeric {
-            progress.elapsed = max(time.seconds, 0)
+            progress.report(time.seconds)
         }
         if item.status == .readyToPlay {
             refreshDuration(of: item)
         }
 
         // The observer also fires when playback starts, stops or jumps, so
-        // counting its ticks would save too often.
-        if player.rate > 0, ProcessInfo.processInfo.systemUptime - lastPositionSave >= Self.positionSaveInterval {
+        // counting its ticks would save too often. A seek in flight already
+        // saved where it is going, and the player still reports the old
+        // position, so it saves nothing until the seek lands.
+        if progress.seekTarget == nil, player.rate > 0,
+           ProcessInfo.processInfo.systemUptime - lastPositionSave >= Self.positionSaveInterval {
             savePosition()
         }
+    }
+
+    /// Ends a seek, landed or not, so the times the player reports count
+    /// again. A seek that has been superseded leaves the newer one alone.
+    private func finishSeek(_ generation: Int, of item: AVPlayerItem?) {
+        guard let item, generation == seekGeneration, player.currentItem === item else { return }
+        progress.endSeek()
     }
 
     /// Follows the length of a ready item, which can change: a live stream
@@ -369,17 +390,21 @@ final class BackgroundVideoPlayer: ObservableObject {
         }
 
         Self.logger.info("background-video resuming at \(Int(position), privacy: .public)s")
-        progress.elapsed = position
+        seekGeneration += 1
+        let generation = seekGeneration
+        progress.beginSeek(to: position)
         player.seek(
             to: CMTime(seconds: position, preferredTimescale: 600),
             toleranceBefore: Self.seekTolerance,
             toleranceAfter: Self.seekTolerance
         ) { [weak self, weak item] finished in
-            // An interrupted seek never reached the stored position. A seek by
-            // the user enables saving itself.
-            guard finished else { return }
             DispatchQueue.main.async {
-                guard let self, let item, self.player.currentItem === item else { return }
+                guard let self else { return }
+                self.finishSeek(generation, of: item)
+
+                // An interrupted seek never reached the stored position. A seek
+                // by the user enables saving itself.
+                guard finished, let item, self.player.currentItem === item else { return }
                 self.canSavePosition = true
             }
         }
@@ -444,9 +469,48 @@ final class BackgroundVideoProgress: ObservableObject {
     @Published fileprivate(set) var elapsed: TimeInterval = 0
     @Published fileprivate(set) var duration = Duration.unavailable
 
+    /// Where a seek is headed while it is still in flight. A stream that has
+    /// to buffer keeps reporting the position it is leaving, and letting those
+    /// reports through dragged the slider back to it until the seek landed.
+    private(set) var seekTarget: TimeInterval?
+
+    /// A reported time this close to the target of a seek in flight counts as
+    /// the seek having landed, even when its completion hasn't arrived yet: a
+    /// tick of playback can pass in between, and the seek itself is allowed to
+    /// miss by half a second.
+    static let seekSettleTolerance: TimeInterval = 1.5
+
+    /// Moves to where a seek is going and holds there until it arrives.
+    func beginSeek(to target: TimeInterval) {
+        let target = max(target, 0)
+        seekTarget = target
+        elapsed = target
+    }
+
+    /// The seek is over, landed or not, so the player's times count again.
+    func endSeek() {
+        seekTarget = nil
+    }
+
+    /// Takes a time reported by the player, unless a seek in flight says it is
+    /// the position being left behind.
+    func report(_ seconds: TimeInterval) {
+        let seconds = max(seconds, 0)
+        guard accepts(seconds) else { return }
+        seekTarget = nil
+        elapsed = seconds
+    }
+
+    /// Whether a reported time should move `elapsed`.
+    func accepts(_ seconds: TimeInterval) -> Bool {
+        guard let seekTarget else { return true }
+        return abs(seconds - seekTarget) <= Self.seekSettleTolerance
+    }
+
     fileprivate func reset() {
         elapsed = 0
         duration = .unavailable
+        seekTarget = nil
     }
 }
 

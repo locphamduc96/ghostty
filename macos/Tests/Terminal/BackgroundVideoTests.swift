@@ -227,3 +227,205 @@ struct BackgroundVideoProgressDurationTests {
         #expect(BackgroundVideoProgress.Duration(.negativeInfinity) == .unavailable)
     }
 }
+
+/// Dragging the progress slider of a YouTube stream used to jump to the new
+/// time, snap back to the old one, and only reach the new time once the seek
+/// had buffered: a stream being seeked keeps reporting the position it is
+/// leaving, and those reports overwrote the progress. Resuming a video where
+/// it was left off went through the same seek and had the same glitch.
+struct BackgroundVideoSeekTests {
+    @Test func reportsMoveTheProgress() {
+        let progress = BackgroundVideoProgress()
+        progress.report(42)
+        #expect(progress.elapsed == 42)
+    }
+
+    @Test func aSeekHoldsItsTargetWhileTheStreamBuffers() {
+        let progress = BackgroundVideoProgress()
+        progress.report(42)
+        progress.beginSeek(to: 600)
+        #expect(progress.elapsed == 600)
+
+        progress.report(42)
+        progress.report(43)
+        #expect(progress.elapsed == 600)
+    }
+
+    @Test func theSeekLandingMovesTheProgressAgain() {
+        let progress = BackgroundVideoProgress()
+        progress.beginSeek(to: 600)
+        progress.report(600.5)
+        #expect(progress.elapsed == 600.5)
+        #expect(progress.seekTarget == nil)
+        progress.report(601.5)
+        #expect(progress.elapsed == 601.5)
+    }
+
+    /// A seek that is interrupted or fails never reports a time near its
+    /// target, so the progress has to come back to the player's own times.
+    @Test func endingASeekTakesReportsAgain() {
+        let progress = BackgroundVideoProgress()
+        progress.beginSeek(to: 600)
+        progress.endSeek()
+        progress.report(42)
+        #expect(progress.elapsed == 42)
+    }
+
+    /// A tick can land between the seek arriving and its completion being
+    /// reported, so the tolerance has to cover a tick of playback past the
+    /// target plus the half second the seek itself is allowed to miss by.
+    @Test func theSettleToleranceCoversATickPastTheTarget() {
+        let tolerance = BackgroundVideoProgress.seekSettleTolerance
+        #expect(tolerance >= 1 + 0.5)
+
+        let progress = BackgroundVideoProgress()
+        progress.beginSeek(to: 600)
+        progress.report(600 + tolerance)
+        #expect(progress.elapsed == 600 + tolerance)
+    }
+
+    @Test func negativeTimesClampToZero() {
+        let progress = BackgroundVideoProgress()
+        progress.report(-5)
+        #expect(progress.elapsed == 0)
+
+        progress.beginSeek(to: -5)
+        #expect(progress.elapsed == 0)
+    }
+}
+
+/// The panel displays the cell options resolved against the current video
+/// state, so it must keep "unset" distinct from "happens to show the
+/// default". Saving a resolved default would freeze it: picking a video while
+/// the options were unset used to write the no-video values and leave the
+/// boxes flat, and turning a video off used to pin its values on.
+///
+/// These drive the model through `applyCellSettings` rather than a real
+/// `Ghostty.Config`, because loading one calls `BackgroundVideoSettings.load`
+/// and would read the config file of whoever runs the tests.
+struct BackgroundVideoSettingsTests {
+    private func values(
+        source: String?,
+        cellOpacity: Double?,
+        cellRounded: Bool?
+    ) -> BackgroundVideoSettings.Values {
+        .init(
+            source: source,
+            opacity: 0.3,
+            blur: 2,
+            volume: 0,
+            playInBackground: false,
+            maxFps: 60,
+            cellOpacity: cellOpacity,
+            cellRounded: cellRounded,
+            showControls: true)
+    }
+
+    // MARK: serialization
+
+    @Test func unsetCellOptionsAreLeftOut() {
+        let text = BackgroundVideoSettings.configText(
+            values(source: "https://example.com/v.m3u8", cellOpacity: nil, cellRounded: nil))
+        #expect(text.contains("background-video = https://example.com/v.m3u8"))
+        #expect(!text.contains("cell-background-opacity"))
+        #expect(!text.contains("cell-background-rounded"))
+    }
+
+    @Test func setCellOptionsAreWritten() {
+        let text = BackgroundVideoSettings.configText(
+            values(source: nil, cellOpacity: 0.5, cellRounded: true))
+        #expect(text.contains("cell-background-opacity = 0.50"))
+        #expect(text.contains("cell-background-rounded = true"))
+    }
+
+    /// Turning the video off writes an empty value, which resets the option.
+    @Test func noSourceWritesAnEmptyValue() {
+        let text = BackgroundVideoSettings.configText(
+            values(source: nil, cellOpacity: nil, cellRounded: nil))
+        #expect(text.contains("background-video = \n"))
+    }
+
+    // MARK: the model
+
+    /// Showing the resolved defaults must not turn them into settings.
+    @Test func unsetOptionsStayUnsetWithoutAVideo() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: nil, rounded: nil, hasVideo: false)
+        #expect(model.cellOpacity == 1)
+        #expect(model.cellRounded == false)
+        #expect(model.currentValues.cellOpacity == nil)
+        #expect(model.currentValues.cellRounded == nil)
+    }
+
+    @Test func unsetOptionsStayUnsetWithAVideo() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: nil, rounded: nil, hasVideo: true)
+        #expect(model.cellOpacity == 0.5)
+        #expect(model.cellRounded == true)
+        #expect(model.currentValues.cellOpacity == nil)
+        #expect(model.currentValues.cellRounded == nil)
+    }
+
+    @Test func configuredOptionsAreKeptAndSaved() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: 0.25, rounded: true, hasVideo: false)
+        #expect(model.cellOpacity == 0.25)
+        #expect(model.cellRounded == true)
+        #expect(model.currentValues.cellOpacity == 0.25)
+        #expect(model.currentValues.cellRounded == true)
+    }
+
+    /// Editing one option must not pin the other at its displayed default.
+    @Test func editingOneOptionSavesOnlyThatOne() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: nil, rounded: nil, hasVideo: false)
+        model.cellRounded = true
+        #expect(model.currentValues.cellRounded == true)
+        #expect(model.currentValues.cellOpacity == nil)
+    }
+
+    /// Turning a video on from an open panel: the displayed defaults follow,
+    /// and both options stay unset.
+    @Test func turningTheVideoOnRefreshesUnsetDefaults() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: nil, rounded: nil, hasVideo: false)
+        model.applyUnsetCellDefaults(hasVideo: true)
+        #expect(model.cellOpacity == 0.5)
+        #expect(model.cellRounded == true)
+        #expect(model.currentValues.cellOpacity == nil)
+        #expect(model.currentValues.cellRounded == nil)
+    }
+
+    @Test func turningTheVideoOffRefreshesUnsetDefaults() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: nil, rounded: nil, hasVideo: true)
+        model.applyUnsetCellDefaults(hasVideo: false)
+        #expect(model.cellOpacity == 1)
+        #expect(model.cellRounded == false)
+        #expect(model.currentValues.cellOpacity == nil)
+        #expect(model.currentValues.cellRounded == nil)
+    }
+
+    /// A configured value must survive the video being turned on or off.
+    @Test func configuredValuesSurviveASourceChange() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: 0.25, rounded: false, hasVideo: false)
+        model.applyUnsetCellDefaults(hasVideo: true)
+        #expect(model.cellOpacity == 0.25)
+        #expect(model.cellRounded == false)
+        #expect(model.currentValues.cellOpacity == 0.25)
+        #expect(model.currentValues.cellRounded == false)
+    }
+
+    /// An option edited by hand must survive it too.
+    @Test func editedValuesSurviveASourceChange() {
+        let model = BackgroundVideoPanelModel()
+        model.applyCellSettings(opacity: nil, rounded: nil, hasVideo: false)
+        model.cellOpacity = 0.8
+        model.applyUnsetCellDefaults(hasVideo: true)
+        #expect(model.cellOpacity == 0.8)
+        #expect(model.currentValues.cellOpacity == 0.8)
+        #expect(model.cellRounded == true)
+        #expect(model.currentValues.cellRounded == nil)
+    }
+}

@@ -16,8 +16,10 @@ enum BackgroundVideoSettings {
         var volume: Double
         var playInBackground: Bool
         var maxFps: Int
-        var cellOpacity: Double
-        var cellRounded: Bool
+        /// `nil` leaves the option out of the config so it keeps following
+        /// `background-video`.
+        var cellOpacity: Double?
+        var cellRounded: Bool?
         var showControls: Bool
     }
 
@@ -34,26 +36,37 @@ enum BackgroundVideoSettings {
         ghostty_config_load_file(config, path)
     }
 
-    static func save(_ values: Values) throws {
+    /// The config file to write for `values`. An unset cell option is left
+    /// out entirely rather than written at its resolved value, so it keeps
+    /// following `background-video` instead of being frozen at whatever the
+    /// video state happened to be when the panel read it.
+    static func configText(_ values: Values) -> String {
         let source = values.source?.components(separatedBy: .newlines).joined() ?? ""
-        let contents = """
-            # Written by View > Background Video… in Ghostty. Loaded after all
-            # other config files, so it overrides these options set elsewhere.
-            background-video = \(source)
-            background-video-opacity = \(String(format: "%.2f", values.opacity))
-            background-video-blur = \(String(format: "%.1f", values.blur))
-            background-video-volume = \(String(format: "%.2f", values.volume))
-            background-video-play-in-background = \(values.playInBackground)
-            background-video-max-fps = \(values.maxFps)
-            background-video-cell-opacity = \(String(format: "%.2f", values.cellOpacity))
-            background-video-cell-rounded = \(values.cellRounded)
-            background-video-controls = \(values.showControls)
+        var lines = [
+            "# Written by View > Background Video… in Ghostty. Loaded after all",
+            "# other config files, so it overrides these options set elsewhere.",
+            "background-video = \(source)",
+            "background-video-opacity = \(String(format: "%.2f", values.opacity))",
+            "background-video-blur = \(String(format: "%.1f", values.blur))",
+            "background-video-volume = \(String(format: "%.2f", values.volume))",
+            "background-video-play-in-background = \(values.playInBackground)",
+            "background-video-max-fps = \(values.maxFps)",
+        ]
+        if let cellOpacity = values.cellOpacity {
+            lines.append("cell-background-opacity = \(String(format: "%.2f", cellOpacity))")
+        }
+        if let cellRounded = values.cellRounded {
+            lines.append("cell-background-rounded = \(cellRounded)")
+        }
+        lines.append("background-video-controls = \(values.showControls)")
+        return lines.joined(separator: "\n") + "\n"
+    }
 
-            """
+    static func save(_ values: Values) throws {
         try FileManager.default.createDirectory(
             at: configURL.deletingLastPathComponent(),
             withIntermediateDirectories: true)
-        try contents.write(to: configURL, atomically: true, encoding: .utf8)
+        try configText(values).write(to: configURL, atomically: true, encoding: .utf8)
     }
 }
 
@@ -177,13 +190,32 @@ final class BackgroundVideoPanelModel: ObservableObject {
 
     /// The boxes that programs such as Claude Code paint with a background
     /// color. The renderer draws them, so they follow the saved config.
+    /// These two show the value the renderer resolves while they are unset,
+    /// so the sliders have something to display, and `cellOpacitySet` /
+    /// `cellRoundedSet` tell whether that is a real setting or just the
+    /// default being echoed back. Only a touched one is saved.
     @Published var cellOpacity = 0.5 {
-        didSet { tuningDidChange() }
+        didSet {
+            if !isResetting { cellOpacitySet = true }
+            tuningDidChange()
+        }
     }
 
     @Published var cellRounded = true {
-        didSet { tuningDidChange() }
+        didSet {
+            if !isResetting { cellRoundedSet = true }
+            tuningDidChange()
+        }
     }
+
+    private var cellOpacitySet = false
+    private var cellRoundedSet = false
+
+    /// What an unset cell option resolves to, matching `deriveConfig` in the
+    /// renderer: translucent, rounded cards over a video, and a plain
+    /// terminal without one.
+    static func defaultCellOpacity(hasVideo: Bool) -> Double { hasVideo ? 0.5 : 1 }
+    static func defaultCellRounded(hasVideo: Bool) -> Bool { hasVideo }
 
     /// The control bar at the bottom of each window.
     @Published var showControls = true {
@@ -220,8 +252,10 @@ final class BackgroundVideoPanelModel: ObservableObject {
         volume = config.backgroundVideoVolume
         playInBackground = config.backgroundVideoPlayInBackground
         maxFps = config.backgroundVideoMaxFps <= 30 ? 30 : 60
-        cellOpacity = config.backgroundVideoCellOpacity
-        cellRounded = config.backgroundVideoCellRounded
+        applyCellSettings(
+            opacity: config.cellBackgroundOpacity,
+            rounded: config.cellBackgroundRounded,
+            hasVideo: source != nil)
         showControls = config.backgroundVideoControls
         error = nil
     }
@@ -260,7 +294,37 @@ final class BackgroundVideoPanelModel: ObservableObject {
             }
         }
         source = newSource
+        applyUnsetCellDefaults(hasVideo: newSource != nil)
         save()
+    }
+
+    /// Takes the cell options the way the config has them, `nil` meaning
+    /// unset, and displays what the renderer resolves for the unset ones
+    /// without marking them as set. Kept apart from `reset` so it can be
+    /// driven without building a `Ghostty.Config`, which would pull in the
+    /// panel's own config file.
+    func applyCellSettings(opacity: Double?, rounded: Bool?, hasVideo: Bool) {
+        let wasResetting = isResetting
+        isResetting = true
+        defer { isResetting = wasResetting }
+        cellOpacitySet = opacity != nil
+        cellRoundedSet = rounded != nil
+        cellOpacity = opacity ?? Self.defaultCellOpacity(hasVideo: hasVideo)
+        cellRounded = rounded ?? Self.defaultCellRounded(hasVideo: hasVideo)
+    }
+
+    /// The sliders show what an unset cell option resolves to, and that
+    /// depends on whether a video is set. `loadModelIfIdle` skips the reload
+    /// while the panel is open, so turning a video on or off from an open
+    /// panel has to recompute those displayed defaults here. An option the
+    /// user set is left alone, and `isResetting` keeps this from marking an
+    /// unset one as set or from scheduling a save of its own.
+    func applyUnsetCellDefaults(hasVideo: Bool) {
+        let wasResetting = isResetting
+        isResetting = true
+        defer { isResetting = wasResetting }
+        if !cellOpacitySet { cellOpacity = Self.defaultCellOpacity(hasVideo: hasVideo) }
+        if !cellRoundedSet { cellRounded = Self.defaultCellRounded(hasVideo: hasVideo) }
     }
 
     private func tuningDidChange() {
@@ -276,20 +340,28 @@ final class BackgroundVideoPanelModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveDelay, execute: save)
     }
 
+    /// What `save` would write. A cell option the user never touched stays
+    /// `nil` here so it is left out of the config and keeps following
+    /// `background-video`, rather than being pinned to the default that
+    /// happens to be on display.
+    var currentValues: BackgroundVideoSettings.Values {
+        .init(
+            source: source,
+            opacity: opacity,
+            blur: blur,
+            volume: volume,
+            playInBackground: playInBackground,
+            maxFps: maxFps,
+            cellOpacity: cellOpacitySet ? cellOpacity : nil,
+            cellRounded: cellRoundedSet ? cellRounded : nil,
+            showControls: showControls)
+    }
+
     private func save() {
         pendingSave?.cancel()
         pendingSave = nil
         do {
-            try BackgroundVideoSettings.save(.init(
-                source: source,
-                opacity: opacity,
-                blur: blur,
-                volume: volume,
-                playInBackground: playInBackground,
-                maxFps: maxFps,
-                cellOpacity: cellOpacity,
-                cellRounded: cellRounded,
-                showControls: showControls))
+            try BackgroundVideoSettings.save(currentValues)
         } catch {
             self.error = "Could not save \(BackgroundVideoSettings.configURL.path): \(error.localizedDescription)"
             return

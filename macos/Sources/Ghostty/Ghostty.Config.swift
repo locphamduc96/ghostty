@@ -541,19 +541,29 @@ extension Ghostty {
             return v
         }
 
-        var backgroundVideoCellOpacity: Double {
-            guard let config = self.config else { return 0.5 }
-            var v: Double = 0.5
-            let key = "background-video-cell-opacity"
-            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+        /// `nil` while the option is unset, which means it follows
+        /// `background-video`, as `deriveConfig` in the renderer does.
+        ///
+        /// libghostty leaves `v` alone and returns false for an option that
+        /// is not set, which is what keeps this `nil`. Callers must not
+        /// collapse it to a resolved value before saving, or an unset option
+        /// would be frozen at whatever the video state was when it was read.
+        var cellBackgroundOpacity: Double? {
+            guard let config = self.config else { return nil }
+            var v: Double = 0
+            let key = "cell-background-opacity"
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            else { return nil }
             return v.clamped(to: 0...1)
         }
 
-        var backgroundVideoCellRounded: Bool {
-            guard let config = self.config else { return true }
-            var v = true
-            let key = "background-video-cell-rounded"
-            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+        /// `nil` while unset, see `cellBackgroundOpacity`.
+        var cellBackgroundRounded: Bool? {
+            guard let config = self.config else { return nil }
+            var v = false
+            let key = "cell-background-rounded"
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            else { return nil }
             return v
         }
 
