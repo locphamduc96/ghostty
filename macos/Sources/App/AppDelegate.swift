@@ -231,6 +231,10 @@ class AppDelegate: NSObject,
 
         BackgroundVideoPanel.installMenuItem(in: menuCommandPalette?.menu)
 
+        DispatchQueue.global(qos: .utility).async {
+            ImageTray.cleanCache()
+        }
+
         // Start our update checker.
         updateController.startUpdater()
 

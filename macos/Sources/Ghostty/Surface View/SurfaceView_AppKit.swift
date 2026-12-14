@@ -109,6 +109,9 @@ extension Ghostty {
         /// True when the bell is active. This is set inactive on focus or event.
         @Published private(set) var bell: Bool = false
 
+        /// Images held back from a coding assistant until enter, see `ImageTray`.
+        let imageTray = ImageTray()
+
         /// A clipboard confirmation waiting to be handled by its controller.
         @Published var pendingClipboardConfirmation: ClipboardConfirmationRequest? {
             didSet {
@@ -1107,6 +1110,12 @@ extension Ghostty {
             // On any keyDown event we unset our bell state
             bell = false
 
+            // Enter while the image tray holds images sends them along. Not
+            // while composing, where enter commits the input method's text.
+            if markedText.length == 0, sendImageTray(on: event) {
+                return
+            }
+
             // We need to translate the mods (maybe) to handle configs such as option-as-alt
             let translationModsGhostty = Ghostty.eventModifierFlags(
                 mods: ghostty_surface_key_translation_mods(
@@ -1846,6 +1855,7 @@ extension Ghostty {
             let windowTitleFontFamily: String?
             let windowAppearance: NSAppearance?
             let scrollbar: Ghostty.Config.Scrollbar
+            let imageTray: Bool
 
             init() {
                 self.backgroundColor = Color(NSColor.windowBackgroundColor)
@@ -1855,6 +1865,7 @@ extension Ghostty {
                 self.windowTitleFontFamily = nil
                 self.windowAppearance = nil
                 self.scrollbar = .system
+                self.imageTray = true
             }
 
             init(_ config: Ghostty.Config) {
@@ -1865,6 +1876,7 @@ extension Ghostty {
                 self.windowTitleFontFamily = config.windowTitleFontFamily
                 self.windowAppearance = .init(ghosttyConfig: config)
                 self.scrollbar = config.scrollbar
+                self.imageTray = config.imageTray
             }
         }
 
@@ -1950,10 +1962,18 @@ extension Ghostty {
         }
 
         /// The coding assistant running in this terminal right now, if any.
-        private var runningAssistant: String? {
+        var runningAssistant: String? {
             guard let pid = surfaceModel?.foregroundPID else { return nil }
             let names = Self.names(of: pid)
             return Self.restorableAssistants.first(where: names.contains)
+        }
+
+        /// The coding assistant running here that the image tray works with,
+        /// if any. Not all of them are restorable, see `runningAssistant`.
+        var runningTrayAssistant: ImageTray.Assistant? {
+            guard let pid = surfaceModel?.foregroundPID else { return nil }
+            let names = Self.names(of: pid)
+            return ImageTray.Assistant.allCases.first { names.contains($0.rawValue) }
         }
 
         /// What to type to resume `assistant` in `directory`. `--continue` picks
@@ -2412,6 +2432,10 @@ extension Ghostty.SurfaceView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
+
+        if takeDroppedImages(from: pb) {
+            return true
+        }
 
         let content = pb.getOpinionatedStringContents()
 

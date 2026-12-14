@@ -111,6 +111,13 @@ extension Ghostty {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 
+                ImageTrayView(
+                    tray: surfaceView.imageTray,
+                    bottomInset: max(surfaceView.cellSize.height, 14) * 7
+                ) { index in
+                    surfaceView.previewImageTray(at: index)
+                }
+
                 // If we have secure input enabled and we're the focused surface and window
                 // then we want to show the secure input overlay.
                 if ghostty.config.secureInputIndication &&

@@ -2360,6 +2360,14 @@ pub const CAPI = struct {
         ptr.denyClipboardRequest(state);
     }
 
+    /// The kind of a clipboard request handed to the read callback, so the
+    /// embedder can tell a paste apart from a program reading the clipboard.
+    export fn ghostty_clipboard_request_type(
+        state: *const apprt.ClipboardRequest,
+    ) c_int {
+        return @intFromEnum(std.meta.activeTag(state.*));
+    }
+
     export fn ghostty_surface_inspector(ptr: *Surface) ?*Inspector {
         return ptr.initInspector() catch |err| {
             log.err("error initializing inspector err={}", .{err});

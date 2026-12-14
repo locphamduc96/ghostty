@@ -313,6 +313,16 @@ extension Ghostty {
                 return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
             }
 
+            // Images pasted for a coding assistant go to the image tray. The
+            // paste completes empty so the key binding still counts as done.
+            if location == GHOSTTY_CLIPBOARD_STANDARD,
+               let state,
+               ghostty_clipboard_request_type(state) == GHOSTTY_CLIPBOARD_REQUEST_PASTE,
+               surfaceView.takeClipboardImages(from: pasteboard) {
+                completeClipboardRequest(surface, contents: [], available: [], state: state)
+                return GHOSTTY_CLIPBOARD_READ_STARTED
+            }
+
             // Gather the representation for each requested MIME type that
             // the pasteboard can serve. We only ever read the requested
             // representations so unrelated (potentially large) clipboard

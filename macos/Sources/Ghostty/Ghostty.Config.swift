@@ -229,6 +229,14 @@ extension Ghostty {
             return v
         }
 
+        var imageTray: Bool {
+            guard let config = self.config else { return true }
+            var v = true
+            let key = "image-tray"
+            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            return v
+        }
+
         var windowPositionX: Int16? {
             guard let config = self.config else { return nil }
             var v: Int16 = 0

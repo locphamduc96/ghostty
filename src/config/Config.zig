@@ -2416,6 +2416,16 @@ keybind: Keybinds = .{},
 /// window state is saved.
 @"restore-ai-session": bool = true,
 
+/// Hold images back in a tray before they reach a coding assistant. While
+/// `claude`, `codex` or `agy` runs in the foreground of a terminal, image
+/// files dropped on it and images pasted from the clipboard go to a row of
+/// thumbnails at the bottom of the terminal instead of being pasted. Click a
+/// thumbnail to preview it, or remove it. Pressing enter pastes the images
+/// that are left and sends the message once the assistant has taken them.
+///
+/// This is currently only supported on macOS.
+@"image-tray": bool = true,
+
 /// Resize the window in discrete increments of the focused surface's cell size.
 /// If this is disabled, surfaces are resized in pixel increments. Currently
 /// only supported on macOS.
